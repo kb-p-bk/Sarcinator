@@ -2,22 +2,191 @@
 
 A composable translation workbench for long-form and CJK texts, built with Python and SQLite.
 
-## Overview
+Sarcinator exposes translation primitives—ordered bilingual units, progress and revisit flags, custom attributes, scoped summaries, entity cards, CJK-safe glossary scanning, bilingual search, and automatic Markdown/JSON export—through a shared core behind a CLI, a role-scoped MCP server, and a Python API.
 
-Sarcinator provides transport-agnostic translation primitives—ordered bilingual units, progress/revisit flags, custom attributes, scoped summaries, glossary matching, bilingual full-text search, and automatic Markdown/JSON export—accessible via CLI, MCP server, or Python API.
+## Capabilities
 
-## Planned Capabilities
-
-- **SQLite State + Auto-Export**: Units, flags, revisions, summaries, entities, and glossary stored in SQLite with incremental `.md` and `.json` materialization.
-- **CJK-Ready Retrieval**: Dual FTS5 indexing (`unicode61` and `trigram`) plus longest-match glossary scanning and an extensible semantic search interface.
-- **Bring-Your-Own Ingestion**: Canonical JSON/JSONL import contract (`scope.upsert` / `unit.import`) alongside optional `.txt` and `.md` starter helpers.
-- **Role-Scoped Access**: Optional capability profiles (e.g. `lookahead`, `translator`, `editor`, `admin`) enforced across CLI and MCP adapters.
+- **SQLite Source of Truth + Auto-Export**: Stores units, flags, custom attributes, revision history, summaries, entities, and glossary terms in `.sarcinator/sarcinator.db`, and incrementally materializes touched scopes, `glossary.md`, `summaries.md`, and structured JSON files into `exports/`.
+- **Bring-Your-Own Ingestion**: Exposes a canonical JSON/JSONL import contract (`scope.upsert` and `unit.import`) so external parsers/chunkers can feed Sarcinator directly. Optional `.txt` and `.md` starter helpers (`ingest-text`) support `paragraph`, `line`, `char_budget`, and `whole` unit modes.
+- **Zero-Ingestion Memory Mode**: Summaries, entities, and glossary terms have no mandatory dependency on ingested units—an agent can initialize a project and manage a story bible and termbase immediately.
+- **CJK-Ready Retrieval**: Uses dual SQLite FTS5 indexing (`unicode61` and `trigram`, with automatic `LIKE` fallback for 1-2 character CJK queries), longest-match CJK substring glossary scanning, and an extensible `EmbeddingProvider` protocol for semantic search.
+- **Flags, Attributes & Revisions**: Built-in progress/attention flags (`translated`, `reviewed`, `locked`, `needs_revisit`, etc.) plus custom flags and attributes declarable at `init`, import, or runtime, with append-only `unit_revisions` and rollback.
+- **Role-Scoped Access**: Defaults to `admin` for solo workflows; supports scoped roles (`lookahead`, `glossary_curator`, `translator`, `editor`, or custom roles in `sarcinator.toml`) across both CLI and MCP.
 
 ## Requirements
 
 - Python 3.12+
 - `uv` (recommended)
 
-## Status
+## Installation
 
-Architecture specification drafted; core implementation in progress.
+From the repository root:
+
+```bash
+uv sync
+```
+
+To install the `sarcinator` command globally via `uv`:
+
+```bash
+uv tool install .
+```
+
+## Quick Start (CLI)
+
+Note: Global options (`--project`, `--role`, `--agent`, `--json`) are placed before the subcommand.
+
+```bash
+# 1. Initialize a workspace (with optional custom flags/attributes)
+sarcinator init ./my_novel --source-lang ja --target-lang en \
+  --flag "system_msg:LitRPG status window" \
+  --attr "speaker:string:narrator"
+
+# 2a. Import structured JSON/JSONL from your own parser
+sarcinator --project ./my_novel import --file ./chapters.jsonl --on-conflict update
+
+# 2b. Or use the starter .txt / .md helper
+sarcinator --project ./my_novel ingest-text ./ch01.txt --scope ch01 --title "Chapter 1"
+
+# 3. Pick up the next untranslated unit and inspect surrounding context
+sarcinator --project ./my_novel --json unit next --without-flag translated
+sarcinator --project ./my_novel --json unit window ch01.u0001 --before 3 --after 3
+
+# 4. Manage glossary terms and scan text (CJK-safe)
+sarcinator --project ./my_novel term put "魔法学院" --target "Magic Academy" --locked
+sarcinator --project ./my_novel --json term scan --unit ch01.u0001
+
+# 5. Write a translation, mark flags, and search back
+sarcinator --project ./my_novel unit put ch01.u0001 \
+  --target "They reached the Magic Academy." \
+  --flag translated --flag needs_revisit
+sarcinator --project ./my_novel --json search units "Magic Academy"
+
+# 6. Trigger a full manual export (auto-export runs on write by default)
+sarcinator --project ./my_novel export --all
+```
+
+### Summaries & Glossary Only (No Ingestion)
+
+```bash
+sarcinator init ./story_bible --source-lang ja --target-lang en
+sarcinator --project ./story_bible summary put --kind lookahead --title "Arc 1" --content "Key plot notes..."
+sarcinator --project ./story_bible term put "銀の指輪" --target "Silver Ring"
+sarcinator --project ./story_bible --json term scan --text "エルナは銀の指輪を見た。"
+```
+
+## MCP Server Setup
+
+Sarcinator runs an MCP server (`stdio` by default) that filters exposed tools and enforces field/lock restrictions according to `--role`.
+
+### Single-Agent Setup (`admin`)
+
+Use this in Antigravity, Kiro, Claude Desktop, or Cursor when one agent handles all tasks:
+
+```json
+{
+  "mcpServers": {
+    "sarcinator": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "D:/AI/tools/translation_harness",
+        "sarcinator",
+        "--project",
+        "D:/path/to/my_novel",
+        "--role",
+        "admin",
+        "mcp"
+      ]
+    }
+  }
+}
+```
+
+If `sarcinator` is installed globally (`uv tool install .`), you can invoke it directly without `uv run`:
+
+```json
+{
+  "mcpServers": {
+    "sarcinator": {
+      "command": "sarcinator",
+      "args": [
+        "--project",
+        "D:/path/to/my_novel",
+        "--role",
+        "admin",
+        "mcp"
+      ]
+    }
+  }
+}
+```
+
+### Multi-Agent Role-Scoped Setup
+
+You can mount separate MCP servers with distinct roles so each agent only sees the tools and data fields it needs:
+
+```json
+{
+  "mcpServers": {
+    "sarcinator-lookahead": {
+      "command": "sarcinator",
+      "args": [
+        "--project",
+        "D:/path/to/my_novel",
+        "--role",
+        "lookahead",
+        "mcp"
+      ]
+    },
+    "sarcinator-translator": {
+      "command": "sarcinator",
+      "args": [
+        "--project",
+        "D:/path/to/my_novel",
+        "--role",
+        "translator",
+        "mcp"
+      ]
+    },
+    "sarcinator-editor": {
+      "command": "sarcinator",
+      "args": [
+        "--project",
+        "D:/path/to/my_novel",
+        "--role",
+        "editor",
+        "mcp"
+      ]
+    }
+  }
+}
+```
+
+### HTTP / SSE Transport (Optional)
+
+For clients that connect over HTTP instead of `stdio`:
+
+```bash
+sarcinator --project ./my_novel --role editor mcp --transport streamable-http --host 127.0.0.1 --port 8000
+```
+
+## Built-in Role Presets
+
+Roles are configured in `sarcinator.toml` under `[roles]` and can be customized per project:
+
+| Role | Exposed Scope | Key Restrictions |
+| :--- | :--- | :--- |
+| `admin` | Full toolset (`*`) | None (default role) |
+| `lookahead` | Source units, summaries, entities, glossary read | `target_text` and `notes` stripped; write tools hidden |
+| `glossary_curator` | Source/target read, glossary, entities | Cannot edit units or summaries |
+| `translator` | Read units/memory, write drafts, flags, glossary | Cannot overwrite `locked` units or set `reviewed`/`locked` |
+| `editor` | Draft + final unit edits, locks, summaries, exports | Cannot run schema definitions or imports |
+
+## Development
+
+```bash
+uv sync --dev
+uv run pytest -v
+```
