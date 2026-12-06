@@ -1,0 +1,711 @@
+"""Policy-enforced, auto-exporting service gateway shared by CLI, MCP, and runners."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import is_dataclass, fields
+from pathlib import Path
+from typing import Any
+
+from sarcinator.config import ProjectContext
+from sarcinator.errors import PermissionDeniedError
+from sarcinator.export import ExportProjector
+from sarcinator.models import AttrDefinition, FlagDefinition
+from sarcinator.policy import RolePolicy
+from sarcinator.services import (
+    add_entity_state,
+    define_attr,
+    define_flag,
+    delete_summary,
+    get_entity,
+    get_scope,
+    get_summary,
+    get_term,
+    get_unit,
+    get_unit_history,
+    get_unit_window,
+    import_bundle,
+    import_json_file,
+    import_jsonl,
+    list_attrs,
+    list_entities,
+    list_entity_states,
+    list_flags,
+    list_scopes,
+    list_summaries,
+    list_terms,
+    list_units,
+    lock_term,
+    next_unit,
+    put_entity,
+    put_summary,
+    put_term,
+    put_unit,
+    revert_unit,
+    scan_terms,
+    search_glossary,
+    search_summaries,
+    search_units,
+    set_unit_attrs,
+    set_unit_flags,
+    upsert_scope,
+)
+from sarcinator.services._shared import normalize_unit_flags
+from sarcinator.services.units import _UNSET
+
+
+def to_plain(obj: Any) -> Any:
+    """Recursively convert dataclasses, Paths, and containers into JSON-serializable values."""
+    if is_dataclass(obj) and not isinstance(obj, type):
+        return {f.name: to_plain(getattr(obj, f.name)) for f in fields(obj)}
+    if isinstance(obj, Path):
+        return str(obj)
+    if isinstance(obj, dict):
+        return {str(k): to_plain(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [to_plain(v) for v in obj]
+    return obj
+
+
+class WorkbenchGateway:
+    """Unified capability gateway enforcing RolePolicy and incremental auto-export."""
+
+    def __init__(
+        self,
+        ctx: ProjectContext,
+        *,
+        role: str = "admin",
+        agent_id: str = "user",
+    ) -> None:
+        self.ctx = ctx
+        self.policy = RolePolicy.from_config(ctx.config, role=role)
+        self.agent_id = agent_id.strip() or "user"
+        self.projector = ExportProjector(ctx)
+
+    @contextmanager
+    def _conn(self) -> Iterator[sqlite3.Connection]:
+        conn = self.ctx.connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def _check_flag_permissions(
+        self,
+        set_flags: Any = None,
+        clear_flags: list[str] | None = None,
+    ) -> None:
+        for fname, _, _ in normalize_unit_flags(set_flags):
+            if not self.policy.can_set_flag(fname):
+                raise PermissionDeniedError(
+                    f"Role {self.policy.role!r} cannot set flag {fname!r}"
+                )
+        for fname in clear_flags or []:
+            if not self.policy.can_set_flag(fname):
+                raise PermissionDeniedError(
+                    f"Role {self.policy.role!r} cannot clear flag {fname!r}"
+                )
+
+    def project_info(self) -> dict[str, Any]:
+        self.policy.require_tool("project.info")
+        with self._conn() as conn:
+            scopes = list_scopes(conn)
+            flags = list_flags(conn)
+            attrs = list_attrs(conn)
+            total_units = int(conn.execute("SELECT COUNT(*) FROM units").fetchone()[0])
+            status_rows = conn.execute(
+                "SELECT status, COUNT(*) AS cnt FROM units GROUP BY status ORDER BY status"
+            ).fetchall()
+            flag_rows = conn.execute(
+                "SELECT flag_name, COUNT(*) AS cnt FROM unit_flags GROUP BY flag_name ORDER BY flag_name"
+            ).fetchall()
+            summary_count = int(conn.execute("SELECT COUNT(*) FROM summaries").fetchone()[0])
+            entity_count = int(conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0])
+            term_count = int(conn.execute("SELECT COUNT(*) FROM glossary_terms").fetchone()[0])
+        return {
+            "project": {
+                "root": str(self.ctx.root),
+                "name": self.ctx.config.project_name,
+                "source_lang": self.ctx.config.source_lang,
+                "target_lang": self.ctx.config.target_lang,
+                "export_mode": self.ctx.config.export.mode,
+            },
+            "role": {
+                "name": self.policy.role,
+                "permissions": list(self.policy.permissions),
+                "allowed_tools": self.policy.allowed_tools(),
+            },
+            "counts": {
+                "scopes": len(scopes),
+                "units": total_units,
+                "by_status": {str(r["status"]): int(r["cnt"]) for r in status_rows},
+                "by_flag": {str(r["flag_name"]): int(r["cnt"]) for r in flag_rows},
+                "summaries": summary_count,
+                "entities": entity_count,
+                "glossary_terms": term_count,
+            },
+            "flag_definitions": to_plain(flags),
+            "attr_definitions": to_plain(attrs),
+        }
+
+    def flag_define(self, flag_def: dict[str, Any] | FlagDefinition) -> dict[str, Any]:
+        self.policy.require_tool("flag.define")
+        with self._conn() as conn:
+            fl = define_flag(conn, flag_def)
+            self.projector.maybe_auto_export(conn, project_meta=True)
+            return to_plain(fl)
+
+    def flag_list(self) -> list[dict[str, Any]]:
+        self.policy.require_tool("flag.list")
+        with self._conn() as conn:
+            return to_plain(list_flags(conn))
+
+    def attr_define(self, attr_def: dict[str, Any] | AttrDefinition) -> dict[str, Any]:
+        self.policy.require_tool("attr.define")
+        with self._conn() as conn:
+            attr = define_attr(conn, attr_def)
+            self.projector.maybe_auto_export(conn, project_meta=True)
+            return to_plain(attr)
+
+    def attr_list(self) -> list[dict[str, Any]]:
+        self.policy.require_tool("attr.list")
+        with self._conn() as conn:
+            return to_plain(list_attrs(conn))
+
+    def scope_upsert(self, scope_data: dict[str, Any]) -> dict[str, Any]:
+        self.policy.require_tool("scope.upsert")
+        with self._conn() as conn:
+            scope = upsert_scope(conn, scope_data)
+            self.projector.maybe_auto_export(conn, scope_ids=[scope.id], project_meta=True)
+            return to_plain(scope)
+
+    def scope_list(self) -> list[dict[str, Any]]:
+        self.policy.require_tool("scope.list")
+        with self._conn() as conn:
+            return to_plain(list_scopes(conn))
+
+    def unit_import(
+        self,
+        payload: dict[str, Any] | list[dict[str, Any]] | None = None,
+        *,
+        jsonl_text: str | None = None,
+        file_path: Path | str | None = None,
+        on_conflict: str = "error",
+        overwrite_target: bool = False,
+        auto_define_flags: bool = True,
+    ) -> dict[str, Any]:
+        self.policy.require_tool("unit.import")
+        with self._conn() as conn:
+            if file_path is not None:
+                res = import_json_file(
+                    conn,
+                    file_path,
+                    on_conflict=on_conflict,
+                    overwrite_target=overwrite_target,
+                    auto_define_flags=auto_define_flags,
+                    agent_id=self.agent_id,
+                    role=self.policy.role,
+                )
+            elif jsonl_text is not None:
+                res = import_jsonl(
+                    conn,
+                    jsonl_text,
+                    on_conflict=on_conflict,
+                    overwrite_target=overwrite_target,
+                    auto_define_flags=auto_define_flags,
+                    agent_id=self.agent_id,
+                    role=self.policy.role,
+                )
+            elif payload is not None:
+                res = import_bundle(
+                    conn,
+                    payload,
+                    on_conflict=on_conflict,
+                    overwrite_target=overwrite_target,
+                    auto_define_flags=auto_define_flags,
+                    agent_id=self.agent_id,
+                    role=self.policy.role,
+                )
+            else:
+                raise ValueError("Provide payload, jsonl_text, or file_path to unit_import")
+
+            scope_ids: set[str] = set()
+            if res.unit_ids:
+                placeholders = ", ".join("?" for _ in res.unit_ids)
+                rows = conn.execute(
+                    f"SELECT DISTINCT scope_id FROM units WHERE id IN ({placeholders})",
+                    res.unit_ids,
+                ).fetchall()
+                scope_ids = {str(r["scope_id"]) for r in rows}
+            elif res.scopes_created or res.scopes_updated:
+                scope_ids = {s.id for s in list_scopes(conn)}
+            self.projector.maybe_auto_export(conn, scope_ids=scope_ids, project_meta=True)
+            return to_plain(res)
+
+    def unit_get(self, unit_id: str) -> dict[str, Any]:
+        self.policy.require_tool("unit.get")
+        with self._conn() as conn:
+            return to_plain(
+                get_unit(conn, unit_id, include_target=self.policy.can_read_target())
+            )
+
+    def unit_window(
+        self,
+        unit_id: str,
+        *,
+        before: int = 5,
+        after: int = 3,
+        same_scope_only: bool = False,
+    ) -> dict[str, Any]:
+        self.policy.require_tool("unit.window")
+        with self._conn() as conn:
+            return to_plain(
+                get_unit_window(
+                    conn,
+                    unit_id,
+                    before=before,
+                    after=after,
+                    same_scope_only=same_scope_only,
+                    include_target=self.policy.can_read_target(),
+                )
+            )
+
+    def unit_next(
+        self,
+        *,
+        scope: str | None = None,
+        flag: str | None = None,
+        without_flag: str | None = None,
+        status: str | None = None,
+        attr_filters: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        self.policy.require_tool("unit.next")
+        with self._conn() as conn:
+            unit = next_unit(
+                conn,
+                scope=scope,
+                flag=flag,
+                without_flag=without_flag,
+                status=status,
+                attr_filters=attr_filters,
+                include_target=self.policy.can_read_target(),
+            )
+            return to_plain(unit) if unit is not None else None
+
+    def unit_list(
+        self,
+        *,
+        scope: str | None = None,
+        flag: str | None = None,
+        without_flag: str | None = None,
+        status: str | None = None,
+        attr_filters: dict[str, Any] | None = None,
+        seq_min: int | None = None,
+        seq_max: int | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        self.policy.require_tool("unit.list")
+        with self._conn() as conn:
+            return to_plain(
+                list_units(
+                    conn,
+                    scope=scope,
+                    flag=flag,
+                    without_flag=without_flag,
+                    status=status,
+                    attr_filters=attr_filters,
+                    seq_min=seq_min,
+                    seq_max=seq_max,
+                    limit=limit,
+                    offset=offset,
+                    include_target=self.policy.can_read_target(),
+                )
+            )
+
+    def unit_put(
+        self,
+        unit_id: str,
+        *,
+        target_text: str | Any = _UNSET,
+        notes: str | Any = _UNSET,
+        status: str | Any = _UNSET,
+        set_flags: Any = None,
+        clear_flags: list[str] | None = None,
+        attributes: dict[str, Any] | Any = _UNSET,
+        merge_attributes: bool = True,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        self.policy.require_tool("unit.put")
+        self._check_flag_permissions(set_flags=set_flags, clear_flags=clear_flags)
+        if status in ("reviewed", "locked") and not self.policy.can_write_final():
+            raise PermissionDeniedError(
+                f"Role {self.policy.role!r} cannot set unit status to {status!r}"
+            )
+        if attributes is not _UNSET:
+            self.policy.require_permission("units:attr")
+
+        with self._conn() as conn:
+            unit = put_unit(
+                conn,
+                unit_id,
+                target_text=target_text,
+                notes=notes,
+                status=status,
+                set_flags=set_flags,
+                clear_flags=clear_flags,
+                attributes=attributes,
+                merge_attributes=merge_attributes,
+                reason=reason,
+                agent_id=self.agent_id,
+                role=self.policy.role,
+                force_locked=self.policy.can_write_final(),
+            )
+            self.projector.maybe_auto_export(conn, scope_ids=[unit.scope_id])
+            return to_plain(unit)
+
+    def unit_flag(
+        self,
+        unit_ids: str | list[str],
+        *,
+        set_flags: Any = None,
+        clear_flags: list[str] | None = None,
+        reason: str = "",
+    ) -> list[dict[str, Any]]:
+        self.policy.require_tool("unit.flag")
+        self._check_flag_permissions(set_flags=set_flags, clear_flags=clear_flags)
+        with self._conn() as conn:
+            units = set_unit_flags(
+                conn,
+                unit_ids,
+                set_flags=set_flags,
+                clear_flags=clear_flags,
+                reason=reason,
+                agent_id=self.agent_id,
+                role=self.policy.role,
+            )
+            self.projector.maybe_auto_export(conn, scope_ids={u.scope_id for u in units})
+            return to_plain(units)
+
+    def unit_attr(
+        self,
+        unit_id: str,
+        attributes: dict[str, Any],
+        *,
+        merge: bool = True,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        self.policy.require_tool("unit.attr")
+        with self._conn() as conn:
+            unit = set_unit_attrs(
+                conn,
+                unit_id,
+                attributes,
+                merge=merge,
+                reason=reason,
+                agent_id=self.agent_id,
+                role=self.policy.role,
+            )
+            self.projector.maybe_auto_export(conn, scope_ids=[unit.scope_id])
+            return to_plain(unit)
+
+    def unit_history(self, unit_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        self.policy.require_tool("unit.history")
+        with self._conn() as conn:
+            return to_plain(get_unit_history(conn, unit_id, limit=limit))
+
+    def unit_revert(self, unit_id: str, revision_id: int) -> dict[str, Any]:
+        self.policy.require_tool("unit.revert")
+        with self._conn() as conn:
+            unit = revert_unit(
+                conn,
+                unit_id,
+                revision_id,
+                agent_id=self.agent_id,
+                role=self.policy.role,
+                force_locked=self.policy.can_write_final(),
+            )
+            self.projector.maybe_auto_export(conn, scope_ids=[unit.scope_id])
+            return to_plain(unit)
+
+    def summary_put(
+        self,
+        *,
+        content: str,
+        kind: str = "recap",
+        title: str = "",
+        summary_id: str | None = None,
+        scope: str | None = None,
+        start_unit_id: str | None = None,
+        end_unit_id: str | None = None,
+    ) -> dict[str, Any]:
+        self.policy.require_tool("summary.put")
+        with self._conn() as conn:
+            summary = put_summary(
+                conn,
+                content=content,
+                kind=kind,
+                title=title,
+                summary_id=summary_id,
+                scope=scope,
+                start_unit_id=start_unit_id,
+                end_unit_id=end_unit_id,
+                agent_id=self.agent_id,
+                role=self.policy.role,
+            )
+            self.projector.maybe_auto_export(conn, memory=True)
+            return to_plain(summary)
+
+    def summary_get(self, summary_id: str) -> dict[str, Any]:
+        self.policy.require_tool("summary.get")
+        with self._conn() as conn:
+            return to_plain(get_summary(conn, summary_id))
+
+    def summary_list(
+        self, *, scope: str | None = None, kind: str | None = None, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        self.policy.require_tool("summary.list")
+        with self._conn() as conn:
+            return to_plain(list_summaries(conn, scope=scope, kind=kind, limit=limit))
+
+    def summary_delete(self, summary_id: str) -> dict[str, Any]:
+        self.policy.require_tool("summary.delete")
+        with self._conn() as conn:
+            delete_summary(conn, summary_id)
+            self.projector.maybe_auto_export(conn, memory=True)
+            return {"deleted": summary_id}
+
+    def entity_put(
+        self,
+        *,
+        canonical_name: str,
+        target_name: str = "",
+        kind: str = "character",
+        aliases: list[str] | None = None,
+        voice_notes: str = "",
+        traits: dict[str, Any] | None = None,
+        first_seen_unit_id: str | None = None,
+        entity_id: str | None = None,
+    ) -> dict[str, Any]:
+        self.policy.require_tool("entity.put")
+        with self._conn() as conn:
+            ent = put_entity(
+                conn,
+                canonical_name=canonical_name,
+                target_name=target_name,
+                kind=kind,
+                aliases=aliases,
+                voice_notes=voice_notes,
+                traits=traits,
+                first_seen_unit_id=first_seen_unit_id,
+                entity_id=entity_id,
+            )
+            self.projector.maybe_auto_export(conn, memory=True)
+            return to_plain(ent)
+
+    def entity_get(self, entity_id_or_name: str) -> dict[str, Any]:
+        self.policy.require_tool("entity.get")
+        with self._conn() as conn:
+            return to_plain(get_entity(conn, entity_id_or_name))
+
+    def entity_list(self, *, kind: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        self.policy.require_tool("entity.list")
+        with self._conn() as conn:
+            return to_plain(list_entities(conn, kind=kind, limit=limit))
+
+    def entity_state_add(
+        self,
+        entity_id_or_name: str,
+        *,
+        state_notes: str,
+        traits: dict[str, Any] | None = None,
+        scope: str | None = None,
+        start_unit_id: str | None = None,
+        end_unit_id: str | None = None,
+    ) -> dict[str, Any]:
+        self.policy.require_tool("entity.state_add")
+        with self._conn() as conn:
+            st = add_entity_state(
+                conn,
+                entity_id_or_name,
+                state_notes=state_notes,
+                traits=traits,
+                scope=scope,
+                start_unit_id=start_unit_id,
+                end_unit_id=end_unit_id,
+            )
+            self.projector.maybe_auto_export(conn, memory=True)
+            return to_plain(st)
+
+    def entity_state_list(self, entity_id_or_name: str) -> list[dict[str, Any]]:
+        self.policy.require_tool("entity.state_list")
+        with self._conn() as conn:
+            return to_plain(list_entity_states(conn, entity_id_or_name))
+
+    def term_put(
+        self,
+        *,
+        source_term: str,
+        target_term: str = "",
+        aliases: list[str] | None = None,
+        category: str = "general",
+        usage_notes: str = "",
+        case_sensitive: bool = False,
+        locked: bool = False,
+        scope: str | None = None,
+        term_id: str | None = None,
+    ) -> dict[str, Any]:
+        self.policy.require_tool("term.put")
+        if locked and not self.policy.can_lock_glossary():
+            raise PermissionDeniedError(
+                f"Role {self.policy.role!r} lacks 'glossary:lock' permission"
+            )
+        with self._conn() as conn:
+            term = put_term(
+                conn,
+                source_term=source_term,
+                target_term=target_term,
+                aliases=aliases,
+                category=category,
+                usage_notes=usage_notes,
+                case_sensitive=case_sensitive,
+                locked=locked,
+                scope=scope,
+                term_id=term_id,
+                force_locked=self.policy.can_lock_glossary(),
+            )
+            self.projector.maybe_auto_export(conn, glossary=True)
+            return to_plain(term)
+
+    def term_get(self, term_id_or_source: str, *, scope: str | None = None) -> dict[str, Any]:
+        self.policy.require_tool("term.get")
+        with self._conn() as conn:
+            return to_plain(get_term(conn, term_id_or_source, scope=scope))
+
+    def term_list(
+        self,
+        *,
+        category: str | None = None,
+        scope: str | None = None,
+        locked: bool | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        self.policy.require_tool("term.list")
+        with self._conn() as conn:
+            return to_plain(list_terms(conn, category=category, scope=scope, locked=locked, limit=limit))
+
+    def term_lock(
+        self,
+        term_id_or_source: str,
+        *,
+        locked: bool = True,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        self.policy.require_tool("term.lock")
+        with self._conn() as conn:
+            term = lock_term(conn, term_id_or_source, locked=locked, scope=scope)
+            self.projector.maybe_auto_export(conn, glossary=True)
+            return to_plain(term)
+
+    def term_scan(
+        self,
+        *,
+        text: str | None = None,
+        unit_id: str | None = None,
+        before: int = 0,
+        after: int = 0,
+        scope: str | None = None,
+        include_entities: bool = True,
+    ) -> dict[str, Any]:
+        self.policy.require_tool("term.scan")
+        if unit_id is not None:
+            self.policy.require_permission("units:read_source")
+        with self._conn() as conn:
+            res = scan_terms(
+                conn,
+                text=text,
+                unit_id=unit_id,
+                before=before,
+                after=after,
+                scope=scope,
+                include_entities=include_entities and self.policy.has_permission("entities:read"),
+            )
+            return to_plain(res)
+
+    def search_units(
+        self,
+        query: str,
+        *,
+        fields: tuple[str, ...] | list[str] = ("source", "target", "notes"),
+        scope: str | None = None,
+        flag: str | None = None,
+        without_flag: str | None = None,
+        status: str | None = None,
+        attr_filters: dict[str, Any] | None = None,
+        limit: int = 25,
+    ) -> list[dict[str, Any]]:
+        self.policy.require_tool("search.units")
+        with self._conn() as conn:
+            return to_plain(
+                search_units(
+                    conn,
+                    query,
+                    fields=fields,
+                    scope=scope,
+                    flag=flag,
+                    without_flag=without_flag,
+                    status=status,
+                    attr_filters=attr_filters,
+                    include_target=self.policy.can_read_target(),
+                    limit=limit,
+                )
+            )
+
+    def search_glossary(
+        self,
+        query: str,
+        *,
+        scope: str | None = None,
+        category: str | None = None,
+        limit: int = 25,
+    ) -> list[dict[str, Any]]:
+        self.policy.require_tool("search.glossary")
+        with self._conn() as conn:
+            return to_plain(search_glossary(conn, query, scope=scope, category=category, limit=limit))
+
+    def search_summaries(
+        self,
+        query: str,
+        *,
+        scope: str | None = None,
+        kind: str | None = None,
+        limit: int = 25,
+    ) -> list[dict[str, Any]]:
+        self.policy.require_tool("search.summaries")
+        with self._conn() as conn:
+            return to_plain(search_summaries(conn, query, scope=scope, kind=kind, limit=limit))
+
+    def export_run(
+        self,
+        *,
+        scope: str | None = None,
+        glossary: bool = False,
+        memory: bool = False,
+        all_items: bool = False,
+    ) -> dict[str, Any]:
+        self.policy.require_tool("export.run")
+        written: list[Path] = []
+        with self._conn() as conn:
+            if all_items or (not scope and not glossary and not memory):
+                written = self.projector.export_all(conn)
+            else:
+                if scope:
+                    s = get_scope(conn, scope)
+                    written.extend(self.projector.export_scope(conn, s.id))
+                if glossary:
+                    written.extend(self.projector.export_glossary(conn))
+                if memory:
+                    written.extend(self.projector.export_memory(conn))
+        return {"files": [str(p) for p in written], "count": len(written)}

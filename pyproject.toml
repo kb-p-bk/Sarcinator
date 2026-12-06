@@ -4,7 +4,12 @@ version = "0.1.0"
 description = "A composable translation workbench for long-form and CJK texts"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "mcp>=1.2",
+]
+
+[project.scripts]
+sarcinator = "sarcinator.adapters.cli:main"
 
 [dependency-groups]
 dev = [
