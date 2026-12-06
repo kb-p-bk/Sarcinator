@@ -72,8 +72,8 @@ def normalize_unit_flags(raw_flags: Any) -> list[tuple[str, Any, str]]:
             clean_name = str(name).strip()
             if not clean_name:
                 raise ValidationError("Flag name cannot be empty")
-            if isinstance(val, dict) and "value" in val:
-                normalized.append((clean_name, val["value"], str(val.get("note", ""))))
+            if isinstance(val, dict) and ("value" in val or "note" in val):
+                normalized.append((clean_name, val.get("value", True), str(val.get("note", ""))))
             else:
                 normalized.append((clean_name, val, ""))
     else:

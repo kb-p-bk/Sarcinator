@@ -18,6 +18,7 @@ from sarcinator.models import AttrDefinition, FlagDefinition
 from sarcinator.policy import RolePolicy
 from sarcinator.services import (
     add_entity_state,
+    count_units,
     define_attr,
     define_flag,
     delete_summary,
@@ -47,6 +48,7 @@ from sarcinator.services import (
     put_summary,
     put_term,
     put_unit,
+    put_units_batch,
     revert_unit,
     scan_terms,
     search_glossary,
@@ -58,7 +60,7 @@ from sarcinator.services import (
     upsert_scope,
 )
 from sarcinator.services._shared import normalize_unit_flags
-from sarcinator.services.units import _UNSET
+from sarcinator.services.units import TERMINAL_PROGRESS_FLAGS, _UNSET
 
 
 def to_plain(obj: Any) -> Any:
@@ -72,6 +74,76 @@ def to_plain(obj: Any) -> Any:
     if isinstance(obj, (list, tuple)):
         return [to_plain(v) for v in obj]
     return obj
+
+
+def _compact_flags(flags: dict[str, Any]) -> list[Any]:
+    out: list[Any] = []
+    for fname, fobj in flags.items():
+        val = fobj.get("value", True)
+        note = str(fobj.get("note") or "")
+        if note and val is True:
+            out.append({fname: note})
+        elif note or val is not True:
+            entry: dict[str, Any] = {"value": val}
+            if note:
+                entry["note"] = note
+            out.append({fname: entry})
+        else:
+            out.append(fname)
+    return out
+
+
+def _compact_unit(u_plain: dict[str, Any], *, ack_only: bool = False) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": u_plain["id"],
+        "seq": u_plain["seq"],
+        "status": u_plain["status"],
+        "flags": _compact_flags(u_plain.get("flags") or {}),
+    }
+    if ack_only:
+        return out
+    out["source_text"] = u_plain["source_text"]
+    if u_plain.get("target_text"):
+        out["target_text"] = u_plain["target_text"]
+    if u_plain.get("notes"):
+        out["notes"] = u_plain["notes"]
+    if u_plain.get("attributes"):
+        out["attributes"] = u_plain["attributes"]
+    return out
+
+
+def _compact_term(t_plain: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": t_plain["id"],
+        "source_term": t_plain["source_term"],
+        "target_term": t_plain["target_term"],
+    }
+    if t_plain.get("aliases"):
+        out["aliases"] = t_plain["aliases"]
+    if t_plain.get("category") and t_plain["category"] != "general":
+        out["category"] = t_plain["category"]
+    if t_plain.get("usage_notes"):
+        out["usage_notes"] = t_plain["usage_notes"]
+    if t_plain.get("locked"):
+        out["locked"] = True
+    if t_plain.get("case_sensitive"):
+        out["case_sensitive"] = True
+    if t_plain.get("scope_id"):
+        out["scope_id"] = t_plain["scope_id"]
+    return out
+
+
+def _compact_summary(s_plain: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": s_plain["id"],
+        "kind": s_plain["kind"],
+        "title": s_plain["title"],
+        "content": s_plain["content"],
+    }
+    for key in ("scope_id", "start_unit_id", "end_unit_id"):
+        if s_plain.get(key):
+            out[key] = s_plain[key]
+    return out
 
 
 class WorkbenchGateway:
@@ -355,10 +427,12 @@ class WorkbenchGateway:
         order_by: str = "seq",
         limit: int = 100,
         offset: int = 0,
-    ) -> list[dict[str, Any]]:
+        compact: bool = False,
+        paginated: bool = False,
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         self.policy.require_tool("unit.list")
         with self._conn() as conn:
-            return to_plain(
+            units_out = to_plain(
                 list_units(
                     conn,
                     scope=scope,
@@ -375,6 +449,29 @@ class WorkbenchGateway:
                     include_target=self.policy.can_read_target(),
                 )
             )
+            if compact:
+                units_out = [_compact_unit(u) for u in units_out]
+            if not paginated:
+                return units_out
+            total = count_units(
+                conn,
+                scope=scope,
+                flag=flag,
+                flags_any=flags_any,
+                without_flag=without_flag,
+                status=status,
+                attr_filters=attr_filters,
+                seq_min=seq_min,
+                seq_max=seq_max,
+            )
+            return {
+                "items": units_out,
+                "returned": len(units_out),
+                "total_matching": total,
+                "limit": int(limit),
+                "offset": int(offset),
+                "has_more": (int(offset) + len(units_out)) < total,
+            }
 
     def unit_put(
         self,
@@ -388,6 +485,7 @@ class WorkbenchGateway:
         attributes: dict[str, Any] | Any = _UNSET,
         merge_attributes: bool = True,
         reason: str = "",
+        compact: bool = False,
     ) -> dict[str, Any]:
         self.policy.require_tool("unit.put")
         self._check_flag_permissions(set_flags=set_flags, clear_flags=clear_flags)
@@ -415,7 +513,45 @@ class WorkbenchGateway:
                 force_locked=self.policy.can_write_final(),
             )
             self.projector.maybe_auto_export(conn, scope_ids=[unit.scope_id])
-            return to_plain(unit)
+            plain = to_plain(unit)
+            return _compact_unit(plain, ack_only=True) if compact else plain
+
+    def unit_put_batch(
+        self,
+        updates: list[dict[str, Any]],
+        *,
+        compact: bool = True,
+    ) -> dict[str, Any]:
+        self.policy.require_tool("unit.put_batch")
+        for idx, item in enumerate(updates):
+            if not isinstance(item, dict):
+                raise ValueError(f"Batch update item {idx} must be a dict")
+            self._check_flag_permissions(
+                set_flags=item.get("set_flags"),
+                clear_flags=item.get("clear_flags"),
+            )
+            if item.get("status") in ("reviewed", "locked") and not self.policy.can_write_final():
+                raise PermissionDeniedError(
+                    f"Role {self.policy.role!r} cannot set unit status to {item.get('status')!r}"
+                )
+            if "attributes" in item:
+                self.policy.require_permission("units:attr")
+
+        with self._conn() as conn:
+            updated_units = put_units_batch(
+                conn,
+                updates,
+                agent_id=self.agent_id,
+                role=self.policy.role,
+                force_locked=self.policy.can_write_final(),
+            )
+            self.projector.maybe_auto_export(
+                conn, scope_ids={u.scope_id for u in updated_units}
+            )
+            plain_list = to_plain(updated_units)
+            if compact:
+                plain_list = [_compact_unit(u, ack_only=True) for u in plain_list]
+            return {"updated": len(plain_list), "units": plain_list}
 
     def unit_flag(
         self,
@@ -490,17 +626,13 @@ class WorkbenchGateway:
         flagged_limit: int = 10,
         attention_flags: list[str] | None = None,
         include_terms_in_window: bool = True,
+        include_recent: bool = True,
+        include_next_window: bool = True,
+        compact: bool = False,
     ) -> dict[str, Any]:
         """Return a single-call bootstrap payload for resuming a translation or review session."""
         self.policy.require_tool("session.resume")
         include_target = self.policy.can_read_target()
-        attn_flags = attention_flags or [
-            "needs_revisit",
-            "uncertain_term",
-            "honorific_check",
-            "style_polish",
-            "continuity_check",
-        ]
 
         with self._conn() as conn:
             counts = self._collect_counts(conn, scope=scope)
@@ -518,7 +650,7 @@ class WorkbenchGateway:
                     ("recap", 5),
                     ("lookahead", 5),
                 ):
-                    summaries_grouped[kind_name] = to_plain(
+                    raw_sums = to_plain(
                         list_summaries(
                             conn,
                             scope=scope,
@@ -527,63 +659,106 @@ class WorkbenchGateway:
                             limit=cap,
                         )
                     )
+                    summaries_grouped[kind_name] = (
+                        [_compact_summary(s) for s in raw_sums] if compact else raw_sums
+                    )
 
-            recent_units = to_plain(
-                list_units(
-                    conn,
-                    scope=scope,
-                    order_by="updated_at_desc",
-                    limit=recent_limit,
-                    include_target=include_target,
-                )
-            )
-            recent_revs = self._redact_revisions(
-                get_recent_revisions(conn, scope=scope, limit=recent_limit)
-            )
-            flagged_units = to_plain(
-                list_units(
-                    conn,
-                    scope=scope,
-                    flags_any=attn_flags,
-                    limit=flagged_limit,
-                    include_target=include_target,
-                )
-            )
-            nxt = next_unit(
-                conn,
-                scope=scope,
-                without_flag="translated",
-                include_target=include_target,
-            )
-            next_win = (
-                to_plain(
-                    get_unit_window(
+            recent_units: list[dict[str, Any]] = []
+            recent_revs: list[dict[str, Any]] = []
+            if include_recent:
+                raw_recent = to_plain(
+                    list_units(
                         conn,
-                        nxt.id,
-                        before=window_before,
-                        after=window_after,
+                        scope=scope,
+                        order_by="updated_at_desc",
+                        limit=recent_limit,
                         include_target=include_target,
                     )
                 )
-                if nxt is not None
-                else None
-            )
-            window_terms = (
-                to_plain(
-                    scan_terms(
+                recent_units = (
+                    [_compact_unit(u) for u in raw_recent] if compact else raw_recent
+                )
+                recent_revs = self._redact_revisions(
+                    get_recent_revisions(conn, scope=scope, limit=recent_limit)
+                )
+
+            if attention_flags is not None:
+                raw_flagged = to_plain(
+                    list_units(
                         conn,
-                        unit_id=nxt.id,
-                        before=window_before,
-                        after=window_after,
                         scope=scope,
-                        include_entities=self.policy.has_permission("entities:read"),
+                        flags_any=attention_flags,
+                        limit=flagged_limit,
+                        include_target=include_target,
                     )
                 )
-                if nxt is not None
-                and include_terms_in_window
-                and self.policy.has_permission("glossary:read")
-                else None
-            )
+            else:
+                raw_flagged = to_plain(
+                    list_units(
+                        conn,
+                        scope=scope,
+                        exclude_flags_for_any=TERMINAL_PROGRESS_FLAGS,
+                        limit=flagged_limit,
+                        include_target=include_target,
+                    )
+                )
+            flagged_units = [_compact_unit(u) for u in raw_flagged] if compact else raw_flagged
+
+            nxt_plain: dict[str, Any] | None = None
+            next_win: dict[str, Any] | None = None
+            window_terms: dict[str, Any] | None = None
+            if include_next_window:
+                nxt = next_unit(
+                    conn,
+                    scope=scope,
+                    without_flag="translated",
+                    include_target=include_target,
+                )
+                if nxt is not None:
+                    nxt_raw = to_plain(nxt)
+                    nxt_plain = _compact_unit(nxt_raw) if compact else nxt_raw
+                    win_raw = to_plain(
+                        get_unit_window(
+                            conn,
+                            nxt.id,
+                            before=window_before,
+                            after=window_after,
+                            include_target=include_target,
+                        )
+                    )
+                    if compact:
+                        next_win = {
+                            "before": [_compact_unit(u) for u in win_raw["before"]],
+                            "center": _compact_unit(win_raw["center"]),
+                            "after": [_compact_unit(u) for u in win_raw["after"]],
+                        }
+                    else:
+                        next_win = win_raw
+                    if include_terms_in_window and self.policy.has_permission("glossary:read"):
+                        terms_raw = to_plain(
+                            scan_terms(
+                                conn,
+                                unit_id=nxt.id,
+                                before=window_before,
+                                after=window_after,
+                                scope=scope,
+                                include_entities=self.policy.has_permission("entities:read"),
+                            )
+                        )
+                        if compact:
+                            window_terms = {
+                                "terms": [
+                                    {
+                                        "term": _compact_term(h["term"]),
+                                        "matched_forms": h["matched_forms"],
+                                        "count": h["count"],
+                                    }
+                                    for h in terms_raw["terms"]
+                                ],
+                                "entities": terms_raw["entities"],
+                            }
+                        else:
+                            window_terms = terms_raw
 
         return {
             "project": {
@@ -599,7 +774,7 @@ class WorkbenchGateway:
             "recent_units": recent_units,
             "recent_revisions": recent_revs,
             "flagged_units": flagged_units,
-            "next_unit": to_plain(nxt) if nxt is not None else None,
+            "next_unit": nxt_plain,
             "next_window": next_win,
             "window_terms": window_terms,
         }
@@ -782,10 +957,24 @@ class WorkbenchGateway:
         scope: str | None = None,
         locked: bool | None = None,
         limit: int = 500,
-    ) -> list[dict[str, Any]]:
+        compact: bool = False,
+        paginated: bool = False,
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         self.policy.require_tool("term.list")
         with self._conn() as conn:
-            return to_plain(list_terms(conn, category=category, scope=scope, locked=locked, limit=limit))
+            terms_out = to_plain(
+                list_terms(conn, category=category, scope=scope, locked=locked, limit=limit)
+            )
+        if compact:
+            terms_out = [_compact_term(t) for t in terms_out]
+        if not paginated:
+            return terms_out
+        return {
+            "items": terms_out,
+            "returned": len(terms_out),
+            "limit": int(limit),
+            "has_more": len(terms_out) == int(limit),
+        }
 
     def term_lock(
         self,

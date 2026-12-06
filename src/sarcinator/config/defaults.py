@@ -104,4 +104,10 @@ DEFAULT_FLAGS: list[FlagDefinition] = [
         value_type="bool",
         category="attention",
     ),
+    FlagDefinition(
+        name="source_typo",
+        description="Source text OCR, spacing, or transcription typo noted",
+        value_type="bool",
+        category="attention",
+    ),
 ]

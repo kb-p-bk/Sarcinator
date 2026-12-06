@@ -195,6 +195,44 @@ def test_mcp_server_role_filtered_tools_and_execution(tmp_path: Path) -> None:
         assert not sum_res.is_error
         assert (tmp_path / "exports" / "summaries.md").is_file()
 
+        # Paginated unit_list / term_list and compact unit_put_batch via MCP
+        empty_list_res = await admin_srv.call_tool("unit_list", {"scope": "ch01", "flag": "nonexistent", "compact": True})
+        assert not empty_list_res.is_error
+        empty_payload = json.loads(empty_list_res.content[0].text)
+        assert empty_payload == {
+            "items": [],
+            "returned": 0,
+            "total_matching": 0,
+            "limit": 100,
+            "offset": 0,
+            "has_more": False,
+        }
+
+        await admin_srv.call_tool("term_put", {"source_term": "勇者", "target_term": "Hero"})
+        terms_res = await admin_srv.call_tool("term_list", {"compact": True})
+        assert not terms_res.is_error
+        terms_payload = json.loads(terms_res.content[0].text)
+        assert terms_payload["returned"] == 1
+        assert terms_payload["has_more"] is False
+        assert "created_at" not in terms_payload["items"][0]
+
+        batch_res = await admin_srv.call_tool(
+            "unit_put_batch",
+            {
+                "updates": [
+                    {
+                        "unit_id": "ch01.u0001",
+                        "notes": "Batch note",
+                        "set_flags": {"source_typo": {"note": "Check kanji"}},
+                    }
+                ]
+            },
+        )
+        assert not batch_res.is_error
+        batch_payload = json.loads(batch_res.content[0].text)
+        assert batch_payload["updated"] == 1
+        assert batch_payload["units"][0]["flags"] == [{"source_typo": "Check kanji"}]
+
         # Translator MCP server hides term_lock & unit_revert, and blocks writing to locked unit
         ed_srv = create_mcp_server(ctx, role="editor")
         await ed_srv.call_tool(
@@ -219,3 +257,92 @@ def test_mcp_server_role_filtered_tools_and_execution(tmp_path: Path) -> None:
     # Also verify CLI entrypoint can reopen the project cleanly
     reopened = ProjectContext.open(tmp_path)
     assert reopened.config.source_lang == "ja"
+
+
+def test_cli_batch_compact_paginated_and_resume(tmp_path: Path, capsys: object) -> None:
+    proj_dir = tmp_path / "latin"
+    assert cli_main(["init", str(proj_dir), "--source-lang", "la", "--target-lang", "en"]) == 0
+    ctx = ProjectContext.open(proj_dir)
+    from sarcinator.gateway import WorkbenchGateway
+
+    admin = WorkbenchGateway(ctx, role="admin")
+    admin.unit_import(
+        {
+            "scope": {"slug": "brutus", "title": "Brutus"},
+            "units": [
+                {"source_text": "[1] First."},
+                {"source_text": "[2] Second."},
+            ],
+        }
+    )
+    admin.term_put(source_term="consul", target_term="consul")
+    capsys.readouterr()  # type: ignore[attr-defined]
+
+    batch_file = tmp_path / "batch.json"
+    batch_file.write_text(
+        json.dumps(
+            [
+                {
+                    "unit_id": "brutus.u0001",
+                    "target_text": "[1] First EN.",
+                    "set_flags": {"translated": True, "source_typo": {"note": "typo note"}},
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert cli_main(["--project", str(proj_dir), "--json", "unit", "put-batch", "--file", str(batch_file)]) == 0
+    batch_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert batch_out["updated"] == 1
+    assert batch_out["units"][0]["flags"] == [{"source_typo": "typo note"}, "translated"]
+
+    assert (
+        cli_main(
+            [
+                "--project",
+                str(proj_dir),
+                "--json",
+                "unit",
+                "list",
+                "--scope",
+                "brutus",
+                "--compact",
+                "--paginated",
+                "--limit",
+                "1",
+            ]
+        )
+        == 0
+    )
+    list_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert list_out["returned"] == 1
+    assert list_out["total_matching"] == 2
+    assert list_out["has_more"] is True
+    assert "created_at" not in list_out["items"][0]
+
+    assert cli_main(["--project", str(proj_dir), "--json", "term", "list", "--compact", "--paginated"]) == 0
+    term_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert term_out["returned"] == 1
+    assert "created_at" not in term_out["items"][0]
+
+    assert (
+        cli_main(
+            [
+                "--project",
+                str(proj_dir),
+                "--json",
+                "resume",
+                "--scope",
+                "brutus",
+                "--compact",
+                "--no-recent",
+                "--no-next-window",
+            ]
+        )
+        == 0
+    )
+    resume_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert resume_out["recent_units"] == []
+    assert resume_out["next_window"] is None
+    assert [u["id"] for u in resume_out["flagged_units"]] == ["brutus.u0001"]
+

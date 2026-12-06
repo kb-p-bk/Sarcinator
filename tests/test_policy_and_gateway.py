@@ -150,3 +150,130 @@ def test_session_resume_handoff_and_role_redaction(tmp_path: Path) -> None:
             assert rev["old_value"] is None
             assert rev["new_value"] is None
 
+
+def test_batch_put_compact_pagination_and_nonterminal_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = init_project(
+        tmp_path,
+        source_lang="la",
+        target_lang="en",
+        export_mode="on_write",
+    )
+    admin = WorkbenchGateway(ctx, role="admin", agent_id="admin-1")
+    admin.flag_define({"name": "needs_notes", "category": "attention", "description": "Needs historical commentary"})
+    admin.unit_import(
+        {
+            "scope": {"slug": "brutus", "title": "Brutus"},
+            "units": [
+                {"source_text": "[1] First."},
+                {"source_text": "[2] Second."},
+                {"source_text": "[3] Third."},
+                {"source_text": "[4] Fourth."},
+            ],
+        }
+    )
+    admin.term_put(source_term="consul", aliases=["consul*"], target_term="consul", usage_notes="Roman magistrate")
+    admin.term_put(source_term="augur", target_term="augur")
+
+    tr = WorkbenchGateway(ctx, role="translator", agent_id="tr-batch")
+
+    # Track how many times maybe_auto_export runs during a single unit_put_batch call
+    orig_export = tr.projector.maybe_auto_export
+    export_calls: list[list[str] | None] = []
+
+    def counted_export(conn: object, *, scope_ids: list[str] | None = None, **kwargs: object) -> list[str]:
+        export_calls.append(scope_ids)
+        return orig_export(conn, scope_ids=scope_ids, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(tr.projector, "maybe_auto_export", counted_export)
+
+    batch_res = tr.unit_put_batch(
+        [
+            {
+                "unit_id": "brutus.u0001",
+                "target_text": "[1] First EN.",
+                "set_flags": ["translated"],
+            },
+            {
+                "unit_id": "brutus.u0002",
+                "target_text": "[2] Second EN.",
+                "set_flags": {"translated": True, "needs_notes": True},
+            },
+            {
+                "unit_id": "brutus.u0003",
+                "target_text": "[3] Third EN.",
+                "set_flags": {"source_typo": {"note": "in quad e -> in qua de"}},
+            },
+        ]
+    )
+    assert batch_res["updated"] == 3
+    assert len(export_calls) == 1
+    assert set(export_calls[0] or []) == {"brutus"}
+    assert batch_res["units"][0] == {"id": "brutus.u0001", "seq": 1, "status": "draft", "flags": ["translated"]}
+    assert batch_res["units"][2]["flags"] == [{"source_typo": "in quad e -> in qua de"}]
+
+    # Single compact unit_put
+    ack = tr.unit_put("brutus.u0001", notes="Checked", compact=True)
+    assert set(ack.keys()) == {"id", "seq", "status", "flags"}
+
+    # Paginated compact unit_list
+    page1 = tr.unit_list(scope="brutus", compact=True, paginated=True, limit=2, offset=0)
+    assert page1["returned"] == 2
+    assert page1["total_matching"] == 4
+    assert page1["limit"] == 2
+    assert page1["offset"] == 0
+    assert page1["has_more"] is True
+    assert "created_at" not in page1["items"][0]
+    assert "scope_id" not in page1["items"][0]
+    assert page1["items"][0]["flags"] == ["translated"]
+
+    page2 = tr.unit_list(scope="brutus", compact=True, paginated=True, limit=2, offset=2)
+    assert page2["returned"] == 2
+    assert page2["total_matching"] == 4
+    assert page2["has_more"] is False
+
+    # Paginated compact term_list
+    term_page = tr.term_list(compact=True, paginated=True, limit=1)
+    assert term_page["returned"] == 1
+    assert term_page["has_more"] is True
+    assert "created_at" not in term_page["items"][0]
+
+    # session_resume with attention_flags=None surfaces ANY non-terminal flag (needs_notes, source_typo),
+    # ignores u0001 (only translated), and honors include_recent=False / include_next_window=False / compact=True
+    resume = tr.session_resume(
+        scope="brutus",
+        attention_flags=None,
+        include_recent=False,
+        include_next_window=False,
+        compact=True,
+    )
+    assert resume["recent_units"] == []
+    assert resume["recent_revisions"] == []
+    assert resume["next_unit"] is None
+    assert resume["next_window"] is None
+    assert resume["window_terms"] is None
+    flagged_ids = [u["id"] for u in resume["flagged_units"]]
+    assert flagged_ids == ["brutus.u0002", "brutus.u0003"]
+    assert "created_at" not in resume["flagged_units"][0]
+
+    resume_with_next = tr.session_resume(
+        scope="brutus",
+        attention_flags=None,
+        include_recent=False,
+        include_next_window=True,
+        window_before=0,
+        window_after=0,
+        compact=True,
+    )
+    assert resume_with_next["next_unit"]["id"] == "brutus.u0003"
+
+    # Batch validation is atomic before DB writes: attempting to set locked as translator rejects whole batch
+    with pytest.raises(PermissionDeniedError):
+        tr.unit_put_batch(
+            [
+                {"unit_id": "brutus.u0004", "target_text": "Should roll back"},
+                {"unit_id": "brutus.u0001", "status": "locked"},
+            ]
+        )
+    assert admin.unit_get("brutus.u0004")["target_text"] == ""
+
+

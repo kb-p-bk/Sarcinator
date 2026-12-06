@@ -23,6 +23,7 @@ TOOL_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "unit.next": ("units:read_source",),
     "unit.list": ("units:read_source",),
     "unit.put": ("units:write_draft",),
+    "unit.put_batch": ("units:write_draft",),
     "unit.flag": ("units:flag:*",),
     "unit.attr": ("units:attr",),
     "unit.history": ("units:read_source",),

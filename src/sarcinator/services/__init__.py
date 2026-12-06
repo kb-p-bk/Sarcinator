@@ -40,6 +40,7 @@ from sarcinator.services.search import (
     search_units,
 )
 from sarcinator.services.units import (
+    count_units,
     get_recent_revisions,
     get_unit,
     get_unit_history,
@@ -47,6 +48,7 @@ from sarcinator.services.units import (
     list_units,
     next_unit,
     put_unit,
+    put_units_batch,
     revert_unit,
     set_unit_attrs,
     set_unit_flags,
@@ -56,6 +58,7 @@ __all__ = [
     "EmbeddingProvider",
     "add_entity_state",
     "cosine_similarity",
+    "count_units",
     "define_attr",
     "define_flag",
     "delete_summary",
@@ -85,6 +88,7 @@ __all__ = [
     "put_summary",
     "put_term",
     "put_unit",
+    "put_units_batch",
     "revert_unit",
     "scan_terms",
     "search_glossary",

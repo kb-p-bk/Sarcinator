@@ -218,6 +218,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ul.add_argument("--order-by", choices=["seq", "updated_at_desc", "updated_at_asc"], default="seq")
     p_ul.add_argument("--limit", type=int, default=100)
     p_ul.add_argument("--offset", type=int, default=0)
+    p_ul.add_argument("--compact", action="store_true")
+    p_ul.add_argument("--paginated", action="store_true")
 
     p_up = sub_unit.add_parser("put")
     p_up.add_argument("unit_id")
@@ -228,6 +230,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_up.add_argument("--clear-flag", action="append")
     p_up.add_argument("--attr", action="append")
     p_up.add_argument("--reason", default="")
+    p_up.add_argument("--compact", action="store_true")
+
+    p_upb = sub_unit.add_parser("put-batch")
+    upb_grp = p_upb.add_mutually_exclusive_group(required=True)
+    upb_grp.add_argument("--file", default=None, help="JSON file containing list of unit updates")
+    upb_grp.add_argument("--stdin", action="store_true", help="Read JSON update list from stdin")
+    p_upb.add_argument("--full", action="store_true", help="Return full unit payloads instead of compact acks")
 
     p_uf = sub_unit.add_parser("flag")
     p_uf.add_argument("unit_ids", nargs="+")
@@ -262,6 +271,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_res.add_argument("--recent", type=int, default=5)
     p_res.add_argument("--flagged-limit", type=int, default=10)
     p_res.add_argument("--no-terms", action="store_true")
+    p_res.add_argument("--no-recent", action="store_true")
+    p_res.add_argument("--no-next-window", action="store_true")
+    p_res.add_argument("--compact", action="store_true")
 
     # summary
     p_sum = sub.add_parser("summary", help="Manage scoped recaps and look-ahead summaries")
@@ -340,6 +352,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_tl.add_argument("--scope", default=None)
     p_tl.add_argument("--locked", choices=["true", "false"], default=None)
     p_tl.add_argument("--limit", type=int, default=500)
+    p_tl.add_argument("--compact", action="store_true")
+    p_tl.add_argument("--paginated", action="store_true")
 
     p_tlk = sub_term.add_parser("lock")
     p_tlk.add_argument("term_id_or_source")
@@ -518,6 +532,9 @@ def _dispatch(args: argparse.Namespace) -> Any:
             recent_limit=args.recent,
             flagged_limit=args.flagged_limit,
             include_terms_in_window=not args.no_terms,
+            include_recent=not args.no_recent,
+            include_next_window=not args.no_next_window,
+            compact=args.compact,
         )
 
     if args.command == "info":
@@ -653,6 +670,8 @@ def _dispatch(args: argparse.Namespace) -> Any:
                 order_by=args.order_by,
                 limit=args.limit,
                 offset=args.offset,
+                compact=args.compact,
+                paginated=args.paginated,
             )
         if args.subcommand == "put":
             return gw.unit_put(
@@ -664,7 +683,16 @@ def _dispatch(args: argparse.Namespace) -> Any:
                 clear_flags=args.clear_flag,
                 attributes=_parse_kv(args.attr) if args.attr else _UNSET,
                 reason=args.reason,
+                compact=args.compact,
             )
+        if args.subcommand == "put-batch":
+            raw_updates = (
+                Path(args.file).read_text(encoding="utf-8")
+                if args.file
+                else sys.stdin.read()
+            )
+            parsed = json.loads(raw_updates)
+            return gw.unit_put_batch(parsed, compact=not args.full)
         if args.subcommand == "flag":
             return gw.unit_flag(
                 args.unit_ids,
@@ -751,6 +779,8 @@ def _dispatch(args: argparse.Namespace) -> Any:
                 scope=args.scope,
                 locked=locked_filter,
                 limit=args.limit,
+                compact=args.compact,
+                paginated=args.paginated,
             )
         if args.subcommand == "lock":
             return gw.term_lock(

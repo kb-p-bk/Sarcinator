@@ -21,7 +21,7 @@ See [cli_and_tools.md](./references/cli_and_tools.md) for the complete tool and 
 ## Composable Workflows
 
 ### 0. Starting or Resuming a Session
-- **Start:** Call `session_resume(scope=...)` first. In a single call it returns progress counts, `handoff` / `style` / `recap` / `lookahead` summaries, recently modified units and revisions (`updated_at DESC`), flagged attention units, the next untranslated unit with its context window, and matched glossary/entity terms.
+- **Start:** Call `session_resume(scope=..., compact=True)` first. In a single call it returns progress counts, `handoff` / `style` / `recap` / `lookahead` summaries, recently modified units and revisions (`updated_at DESC`), flagged attention units (by default any unit with a non-terminal flag outside `translated`/`reviewed`/`locked`), the next untranslated unit with its context window, and matched glossary/entity terms. Use `include_recent=False` or `include_next_window=False` when doing dedicated notes or review passes.
 - **Checkpoint / End of Session:** Save translator handoff notes separately from story recaps with `summary_put(kind="handoff", title="Session handoff", content="...")` (mentioning where you stopped, draft/reviewed status, and open questions).
 
 ### 1. Look-Ahead Summarization (`lookahead` or `admin`)
@@ -34,10 +34,12 @@ See [cli_and_tools.md](./references/cli_and_tools.md) for the complete tool and 
 2. Read surrounding context: `unit_window(unit_id, before=5, after=3)`.
 3. Retrieve relevant terminology and character cards automatically: `term_scan(unit_id=..., before=2, after=2)`.
 4. Check existing recaps, handoff notes, and look-ahead summaries (`summary_list`) or search prior occurrences (`search_units`, `search_glossary`).
-5. Write the translation with `unit_put`:
+5. Write translations or notes:
+   - Single unit: `unit_put(..., compact=True)` (returns concise `{id, seq, status, flags}`).
+   - Multi-unit batch (notes pass, bulk edits): `unit_put_batch(updates=[...])` executes all updates in one transaction and triggers a single `on_write` export.
    - Set `set_flags=["translated"]` once translated.
-   - Add attention flags such as `needs_revisit`, `uncertain_term`, `honorific_check`, `style_polish`, or `continuity_check` (plus `notes`) whenever something needs a second pass.
-   - Never guess canonical names—record proposed terms with `term_put` or flag for review.
+   - Add attention flags such as `needs_revisit`, `uncertain_term`, `honorific_check`, `style_polish`, `continuity_check`, `source_typo`, or custom flags (with optional `{"flag_name": {"note": "..."}}`) whenever something needs a second pass.
+   - For large lists, pass `compact=True` to `unit_list`, `term_list`, and `session_resume` to avoid verbose audit metadata and check `has_more` / `total_matching` in paginated responses.
 
 ### 3. Editorial Review & Locking (`editor` or `admin`)
 - Query flagged items: `unit_list(flag="needs_revisit")` or `unit_list(status="draft")`.

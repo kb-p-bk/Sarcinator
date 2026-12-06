@@ -149,7 +149,9 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         order_by: str = "seq",
         limit: int = 100,
         offset: int = 0,
-    ) -> list[dict[str, Any]]:
+        compact: bool = False,
+        paginated: bool = True,
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         return gw.unit_list(
             scope=scope,
             flag=flag,
@@ -162,6 +164,8 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             order_by=order_by,
             limit=limit,
             offset=offset,
+            compact=compact,
+            paginated=paginated,
         )
 
     def unit_put(
@@ -174,6 +178,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         attributes: dict[str, Any] | None = None,
         merge_attributes: bool = True,
         reason: str = "",
+        compact: bool = False,
     ) -> dict[str, Any]:
         return gw.unit_put(
             unit_id,
@@ -185,7 +190,14 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             attributes=_UNSET if attributes is None else attributes,
             merge_attributes=merge_attributes,
             reason=reason,
+            compact=compact,
         )
+
+    def unit_put_batch(
+        updates: list[dict[str, Any]],
+        compact: bool = True,
+    ) -> dict[str, Any]:
+        return gw.unit_put_batch(updates, compact=compact)
 
     def unit_flag(
         unit_ids: list[str],
@@ -223,6 +235,9 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         flagged_limit: int = 10,
         attention_flags: list[str] | None = None,
         include_terms_in_window: bool = True,
+        include_recent: bool = True,
+        include_next_window: bool = True,
+        compact: bool = False,
     ) -> dict[str, Any]:
         return gw.session_resume(
             scope=scope,
@@ -232,6 +247,9 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             flagged_limit=flagged_limit,
             attention_flags=attention_flags,
             include_terms_in_window=include_terms_in_window,
+            include_recent=include_recent,
+            include_next_window=include_next_window,
+            compact=compact,
         )
 
     def unit_revert(unit_id: str, revision_id: int, mode: str = "undo") -> dict[str, Any]:
@@ -345,8 +363,17 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         scope: str | None = None,
         locked: bool | None = None,
         limit: int = 500,
-    ) -> list[dict[str, Any]]:
-        return gw.term_list(category=category, scope=scope, locked=locked, limit=limit)
+        compact: bool = False,
+        paginated: bool = True,
+    ) -> list[dict[str, Any]] | dict[str, Any]:
+        return gw.term_list(
+            category=category,
+            scope=scope,
+            locked=locked,
+            limit=limit,
+            compact=compact,
+            paginated=paginated,
+        )
 
     def term_lock(
         term_id_or_source: str, locked: bool = True, scope: str | None = None
@@ -429,14 +456,15 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         ("unit.get", "unit_get", "Fetch a single unit by ID.", unit_get),
         ("unit.window", "unit_window", "Fetch a sliding context window around a unit.", unit_window),
         ("unit.next", "unit_next", "Find the next unit matching status, flag, or attribute filters.", unit_next),
-        ("unit.list", "unit_list", "List units matching scope, flag/flags_any, status, or attribute filters (order_by: 'seq' | 'updated_at_desc' | 'updated_at_asc').", unit_list),
-        ("unit.put", "unit_put", "Write or update unit translation, notes, status, flags, or attributes.", unit_put),
+        ("unit.list", "unit_list", "List units matching scope, flag/flags_any, status, or attribute filters (supports compact=True to flatten flags/drop timestamps, and paginated=True returning {items, returned, total_matching, has_more}).", unit_list),
+        ("unit.put", "unit_put", "Write or update unit translation, notes, status, flags, or attributes (supports compact=True to return {id, seq, status, flags}).", unit_put),
+        ("unit.put_batch", "unit_put_batch", "Apply multiple unit updates ({unit_id, target_text?, notes?, status?, set_flags?, clear_flags?, attributes?, reason?}) in one transaction with a single export.", unit_put_batch),
         ("unit.flag", "unit_flag", "Set or clear flags on one or more units.", unit_flag),
         ("unit.attr", "unit_attr", "Set or update custom attributes on a unit.", unit_attr),
         ("unit.history", "unit_history", "Inspect revision history for a unit.", unit_history),
         ("unit.recent_revisions", "unit_recent_revisions", "List the most recent revisions across the project or a scope (for out-of-order edit tracking).", unit_recent_revisions),
         ("unit.revert", "unit_revert", "Undo a revision (mode='undo', restores old_value from before revision_id) or restore a revision snapshot (mode='restore', restores new_value).", unit_revert),
-        ("session.resume", "session_resume", "One-call session bootstrap: returns progress counts, summaries (handoff/style/recap/lookahead), recent units/revisions, flagged units, next untranslated unit with context window, and matched glossary/entity terms.", session_resume),
+        ("session.resume", "session_resume", "One-call session bootstrap: returns counts, summaries, optional recent activity (include_recent), flagged units (attention_flags=null matches any non-terminal flag outside translated/reviewed/locked), next_unit window (include_next_window), and matched terms. Set compact=True to reduce token payload.", session_resume),
         ("summary.put", "summary_put", "Create or update a summary (kinds: 'recap', 'lookahead', 'style', 'handoff', 'plot_thread', or custom).", summary_put),
         ("summary.get", "summary_get", "Fetch a summary by ID.", summary_get),
         ("summary.list", "summary_list", "List summaries filtered by scope or kind.", summary_list),
@@ -448,7 +476,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         ("entity.state_list", "entity_state_list", "List chronological state updates for an entity.", entity_state_list),
         ("term.put", "term_put", "Create or update a glossary term (aliases support '*' stem wildcards like 'consul*' / 're* public*' and 're:<pattern>' regexes).", term_put),
         ("term.get", "term_get", "Fetch a glossary term by ID or source term.", term_get),
-        ("term.list", "term_list", "List glossary terms.", term_list),
+        ("term.list", "term_list", "List glossary terms (supports compact=True and paginated=True returning {items, returned, has_more}).", term_list),
         ("term.lock", "term_lock", "Lock or unlock a canonical glossary term.", term_lock),
         ("term.scan", "term_scan", "Scan raw text or a unit window for matching glossary terms and entities (CJK substring, spaced-script word boundaries, and '*' / 're:' inflection patterns).", term_scan),
         ("search.units", "search_units", "Search units across source, target, and notes (CJK + Latin).", search_units),

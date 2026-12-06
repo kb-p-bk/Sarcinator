@@ -10,7 +10,7 @@ Sarcinator exposes translation primitives—ordered bilingual units, progress an
 - **Bring-Your-Own Ingestion**: Exposes a canonical JSON/JSONL import contract (`scope.upsert` and `unit.import`) so external parsers/chunkers can feed Sarcinator directly. Optional `.txt` and `.md` starter helpers (`ingest-text`) support `paragraph`, `line`, `char_budget`, and `whole` unit modes, plus `--unit-pattern` regex splitting (with named capture groups extracted as unit attributes).
 - **Zero-Ingestion Memory Mode**: Summaries, entities, and glossary terms have no mandatory dependency on ingested units—an agent can initialize a project and manage a story bible and termbase immediately.
 - **CJK & Inflected-Language Retrieval**: Uses dual SQLite FTS5 indexing (`unicode61` and `trigram`, with automatic `LIKE` fallback for 1-2 character CJK queries), longest-match term/entity scanning supporting CJK substrings, Unicode word boundaries, `*` stem wildcards (e.g. `consul*`, `re* public*`), and `re:` regex aliases, plus an extensible `EmbeddingProvider` protocol for semantic search.
-- **Session Resume, Flags & Revisions**: Built-in progress/attention flags (`translated`, `reviewed`, `locked`, `needs_revisit`, etc.) plus custom flags/attributes, one-call `session_resume` (`sarcinator resume`), `handoff` summaries, `order_by="updated_at_desc"` / `unit_recent_revisions`, and append-only `unit_revisions` with `undo` / `restore` revert modes.
+- **Session Resume, Flags & Revisions**: Built-in progress/attention flags (`translated`, `reviewed`, `locked`, `needs_revisit`, `source_typo`, etc.) plus custom flags/attributes, one-call `session_resume` (`sarcinator resume`, defaulting `attention_flags` to any unit carrying a non-terminal flag and supporting `--compact`, `--no-recent`, `--no-next-window`), `handoff` summaries, `unit_put_batch` / `unit put-batch` (single transaction + single `on_write` export), `compact` & paginated list responses, `order_by="updated_at_desc"` / `unit_recent_revisions`, and append-only `unit_revisions` with `undo` / `restore` revert modes.
 - **Role-Scoped Access**: Defaults to `admin` for solo workflows; supports scoped roles (`lookahead`, `glossary_curator`, `translator`, `editor`, or custom roles in `sarcinator.toml`) across both CLI and MCP.
 
 ## Requirements
@@ -57,7 +57,7 @@ sarcinator --project ./my_novel import --file ./chapters.jsonl --on-conflict upd
 sarcinator --project ./my_novel ingest-text ./ch01.txt --scope ch01 --title "Chapter 1"
 
 # 3. Bootstrap a session in one call, or inspect next unit & window
-sarcinator --project ./my_novel --json resume --scope ch01
+sarcinator --project ./my_novel --json resume --scope ch01 --compact
 sarcinator --project ./my_novel --json unit next --without-flag translated
 sarcinator --project ./my_novel --json unit window ch01.u0001 --before 3 --after 3
 
@@ -65,11 +65,12 @@ sarcinator --project ./my_novel --json unit window ch01.u0001 --before 3 --after
 sarcinator --project ./my_novel term put "魔法学院" --target "Magic Academy" --locked
 sarcinator --project ./my_novel --json term scan --unit ch01.u0001
 
-# 5. Write a translation, mark flags, check recent edits, and search back
+# 5. Write translations (single or atomic batch), mark flags, check recent edits, and search back
 sarcinator --project ./my_novel unit put ch01.u0001 \
   --target "They reached the Magic Academy." \
-  --flag translated --flag needs_revisit
-sarcinator --project ./my_novel --json unit list --order-by updated_at_desc --limit 5
+  --flag translated --flag needs_revisit --compact
+sarcinator --project ./my_novel --json unit put-batch --file ./updates.json
+sarcinator --project ./my_novel --json unit list --order-by updated_at_desc --limit 5 --compact --paginated
 sarcinator --project ./my_novel --json unit recent-revisions --limit 10
 sarcinator --project ./my_novel --json search units "Magic Academy"
 

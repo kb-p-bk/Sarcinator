@@ -90,6 +90,7 @@ def build_unit_filter_clauses(
     scope: str | None = None,
     flag: str | None = None,
     flags_any: list[str] | None = None,
+    exclude_flags_for_any: tuple[str, ...] | list[str] | None = None,
     without_flag: str | None = None,
     status: str | None = None,
     attr_filters: dict[str, Any] | None = None,
@@ -133,6 +134,18 @@ def build_unit_filter_clauses(
             )
         )
 
+    if exclude_flags_for_any is not None:
+        clauses.append(
+            exists(
+                select(1).where(
+                    and_(
+                        unit_flags.c.unit_id == units.c.id,
+                        unit_flags.c.flag_name.notin_(list(exclude_flags_for_any)),
+                    )
+                )
+            )
+        )
+
     if without_flag is not None:
         clauses.append(
             ~exists(
@@ -149,7 +162,37 @@ def build_unit_filter_clauses(
     return clauses
 
 
+TERMINAL_PROGRESS_FLAGS = ("translated", "reviewed", "locked")
 VALID_UNIT_ORDER_BY = ("seq", "updated_at_desc", "updated_at_asc")
+
+
+def count_units(
+    conn: Connection,
+    *,
+    scope: str | None = None,
+    flag: str | None = None,
+    flags_any: list[str] | None = None,
+    exclude_flags_for_any: tuple[str, ...] | list[str] | None = None,
+    without_flag: str | None = None,
+    status: str | None = None,
+    attr_filters: dict[str, Any] | None = None,
+    seq_min: int | None = None,
+    seq_max: int | None = None,
+) -> int:
+    """Count units matching the same filters as list_units."""
+    clauses = build_unit_filter_clauses(
+        conn,
+        scope=scope,
+        flag=flag,
+        flags_any=flags_any,
+        exclude_flags_for_any=exclude_flags_for_any,
+        without_flag=without_flag,
+        status=status,
+        attr_filters=attr_filters,
+        seq_min=seq_min,
+        seq_max=seq_max,
+    )
+    return int(conn.execute(select(func.count()).select_from(units).where(*clauses)).scalar_one())
 
 
 def list_units(
@@ -158,6 +201,7 @@ def list_units(
     scope: str | None = None,
     flag: str | None = None,
     flags_any: list[str] | None = None,
+    exclude_flags_for_any: tuple[str, ...] | list[str] | None = None,
     without_flag: str | None = None,
     status: str | None = None,
     attr_filters: dict[str, Any] | None = None,
@@ -179,6 +223,7 @@ def list_units(
         scope=scope,
         flag=flag,
         flags_any=flags_any,
+        exclude_flags_for_any=exclude_flags_for_any,
         without_flag=without_flag,
         status=status,
         attr_filters=attr_filters,
@@ -422,6 +467,106 @@ def _apply_flag_changes_tx(
             )
 
 
+def _put_unit_tx(
+    conn: Connection,
+    unit_id: str,
+    *,
+    target_text: str | Any = _UNSET,
+    notes: str | Any = _UNSET,
+    status: str | Any = _UNSET,
+    set_flags: Any = None,
+    clear_flags: list[str] | None = None,
+    attributes: dict[str, Any] | Any = _UNSET,
+    merge_attributes: bool = True,
+    auto_define_flags: bool = True,
+    reason: str = "",
+    agent_id: str = "user",
+    role: str = "admin",
+    force_locked: bool = False,
+    now: str,
+) -> None:
+    row = conn.execute(select(units).where(units.c.id == unit_id)).mappings().fetchone()
+    if row is None:
+        raise NotFoundError(f"Unit not found: {unit_id!r}")
+
+    if _is_unit_locked(conn, row) and not force_locked:
+        raise PermissionDeniedError(
+            f"Unit {unit_id!r} is locked; cannot overwrite without editor/final privileges"
+        )
+
+    old_target = str(row["target_text"])
+    old_notes = str(row["notes"])
+    old_status = str(row["status"])
+    old_attrs_json = str(row["attributes_json"])
+
+    new_target = old_target if target_text is _UNSET else str(target_text)
+    new_notes = old_notes if notes is _UNSET else str(notes)
+
+    if status is _UNSET:
+        if target_text is not _UNSET and new_target.strip() and old_status == "untranslated":
+            new_status = "draft"
+        else:
+            new_status = old_status
+    else:
+        new_status = str(status)
+
+    if attributes is _UNSET:
+        new_attrs_json = old_attrs_json
+    else:
+        if not isinstance(attributes, dict):
+            raise ValidationError("attributes must be a dictionary")
+        merged = (
+            {**json.loads(old_attrs_json), **attributes}
+            if merge_attributes
+            else dict(attributes)
+        )
+        new_attrs_json = json.dumps(merged, ensure_ascii=False)
+
+    conn.execute(
+        update(units)
+        .where(units.c.id == unit_id)
+        .values(
+            target_text=new_target,
+            notes=new_notes,
+            status=new_status,
+            attributes_json=new_attrs_json,
+            updated_at=now,
+        )
+    )
+
+    for field_name, old_v, new_v in (
+        ("target_text", old_target, new_target),
+        ("notes", old_notes, new_notes),
+        ("status", old_status, new_status),
+        ("attributes_json", old_attrs_json, new_attrs_json),
+    ):
+        if old_v != new_v:
+            append_revision(
+                conn,
+                unit_id=unit_id,
+                field=field_name,
+                old_value=old_v,
+                new_value=new_v,
+                reason=reason,
+                agent_id=agent_id,
+                role=role,
+                created_at=now,
+            )
+
+    if set_flags or clear_flags:
+        _apply_flag_changes_tx(
+            conn,
+            unit_id,
+            set_flags=set_flags,
+            clear_flags=clear_flags,
+            auto_define_flags=auto_define_flags,
+            reason=reason,
+            agent_id=agent_id,
+            role=role,
+            now=now,
+        )
+
+
 def put_unit(
     conn: Connection,
     unit_id: str,
@@ -442,88 +587,74 @@ def put_unit(
     """Update a unit's translation, notes, status, flags, or attributes with revision tracking."""
     now = utc_now()
     with transaction(conn):
-        row = conn.execute(select(units).where(units.c.id == unit_id)).mappings().fetchone()
-        if row is None:
-            raise NotFoundError(f"Unit not found: {unit_id!r}")
-
-        if _is_unit_locked(conn, row) and not force_locked:
-            raise PermissionDeniedError(
-                f"Unit {unit_id!r} is locked; cannot overwrite without editor/final privileges"
-            )
-
-        old_target = str(row["target_text"])
-        old_notes = str(row["notes"])
-        old_status = str(row["status"])
-        old_attrs_json = str(row["attributes_json"])
-
-        new_target = old_target if target_text is _UNSET else str(target_text)
-        new_notes = old_notes if notes is _UNSET else str(notes)
-
-        if status is _UNSET:
-            if target_text is not _UNSET and new_target.strip() and old_status == "untranslated":
-                new_status = "draft"
-            else:
-                new_status = old_status
-        else:
-            new_status = str(status)
-
-        if attributes is _UNSET:
-            new_attrs_json = old_attrs_json
-        else:
-            if not isinstance(attributes, dict):
-                raise ValidationError("attributes must be a dictionary")
-            merged = (
-                {**json.loads(old_attrs_json), **attributes}
-                if merge_attributes
-                else dict(attributes)
-            )
-            new_attrs_json = json.dumps(merged, ensure_ascii=False)
-
-        conn.execute(
-            update(units)
-            .where(units.c.id == unit_id)
-            .values(
-                target_text=new_target,
-                notes=new_notes,
-                status=new_status,
-                attributes_json=new_attrs_json,
-                updated_at=now,
-            )
+        _put_unit_tx(
+            conn,
+            unit_id,
+            target_text=target_text,
+            notes=notes,
+            status=status,
+            set_flags=set_flags,
+            clear_flags=clear_flags,
+            attributes=attributes,
+            merge_attributes=merge_attributes,
+            auto_define_flags=auto_define_flags,
+            reason=reason,
+            agent_id=agent_id,
+            role=role,
+            force_locked=force_locked,
+            now=now,
         )
 
-        for field_name, old_v, new_v in (
-            ("target_text", old_target, new_target),
-            ("notes", old_notes, new_notes),
-            ("status", old_status, new_status),
-            ("attributes_json", old_attrs_json, new_attrs_json),
-        ):
-            if old_v != new_v:
-                append_revision(
-                    conn,
-                    unit_id=unit_id,
-                    field=field_name,
-                    old_value=old_v,
-                    new_value=new_v,
-                    reason=reason,
-                    agent_id=agent_id,
-                    role=role,
-                    created_at=now,
-                )
+    return get_unit(conn, unit_id)
 
-        if set_flags or clear_flags:
-            _apply_flag_changes_tx(
+
+def put_units_batch(
+    conn: Connection,
+    updates: list[dict[str, Any]],
+    *,
+    auto_define_flags: bool = True,
+    agent_id: str = "user",
+    role: str = "admin",
+    force_locked: bool = False,
+) -> list[Unit]:
+    """Atomically apply multiple unit updates inside a single database transaction."""
+    if not isinstance(updates, list):
+        raise ValidationError("updates must be a list of unit update objects")
+    if not updates:
+        return []
+
+    now = utc_now()
+    touched_ids: list[str] = []
+    with transaction(conn):
+        for idx, item in enumerate(updates):
+            if not isinstance(item, dict):
+                raise ValidationError(f"Batch update item {idx} must be an object")
+            uid = str(item.get("unit_id") or "").strip()
+            if not uid:
+                raise ValidationError(f"Batch update item {idx} requires non-empty 'unit_id'")
+            _put_unit_tx(
                 conn,
-                unit_id,
-                set_flags=set_flags,
-                clear_flags=clear_flags,
+                uid,
+                target_text=item["target_text"] if "target_text" in item else _UNSET,
+                notes=item["notes"] if "notes" in item else _UNSET,
+                status=item["status"] if "status" in item else _UNSET,
+                set_flags=item.get("set_flags"),
+                clear_flags=item.get("clear_flags"),
+                attributes=item["attributes"] if "attributes" in item else _UNSET,
+                merge_attributes=bool(item.get("merge_attributes", True)),
                 auto_define_flags=auto_define_flags,
-                reason=reason,
+                reason=str(item.get("reason") or ""),
                 agent_id=agent_id,
                 role=role,
+                force_locked=force_locked,
                 now=now,
             )
+            if uid not in touched_ids:
+                touched_ids.append(uid)
 
-    return get_unit(conn, unit_id)
+    rows = conn.execute(select(units).where(units.c.id.in_(touched_ids))).mappings().fetchall()
+    by_id = {u.id: u for u in hydrate_units(conn, rows)}
+    return [by_id[uid] for uid in touched_ids if uid in by_id]
 
 
 def set_unit_flags(
