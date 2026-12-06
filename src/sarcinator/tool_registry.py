@@ -117,9 +117,16 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         before: int = 5,
         after: int = 3,
         same_scope_only: bool = False,
+        compact: bool = False,
+        fields: list[str] | None = None,
     ) -> dict[str, Any]:
         return gw.unit_window(
-            unit_id, before=before, after=after, same_scope_only=same_scope_only
+            unit_id,
+            before=before,
+            after=after,
+            same_scope_only=same_scope_only,
+            compact=compact,
+            fields=fields,
         )
 
     def unit_next(
@@ -151,6 +158,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         offset: int = 0,
         compact: bool = False,
         paginated: bool = True,
+        fields: list[str] | None = None,
     ) -> list[dict[str, Any]] | dict[str, Any]:
         return gw.unit_list(
             scope=scope,
@@ -166,6 +174,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             offset=offset,
             compact=compact,
             paginated=paginated,
+            fields=fields,
         )
 
     def unit_put(
@@ -395,6 +404,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         after: int = 0,
         scope: str | None = None,
         include_entities: bool = True,
+        compact: bool = False,
     ) -> dict[str, Any]:
         return gw.term_scan(
             text=text,
@@ -403,6 +413,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             after=after,
             scope=scope,
             include_entities=include_entities,
+            compact=compact,
         )
 
     def search_units(
@@ -462,9 +473,9 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         ("scope.list", "scope_list", "List all logical scopes in order.", scope_list),
         ("unit.import", "unit_import", "Import canonical scope and unit bundles.", unit_import),
         ("unit.get", "unit_get", "Fetch a single unit by ID.", unit_get),
-        ("unit.window", "unit_window", "Fetch a sliding context window around a unit.", unit_window),
+        ("unit.window", "unit_window", "Fetch a sliding context window around a unit (supports compact=True and fields=[...] projection).", unit_window),
         ("unit.next", "unit_next", "Find the next unit matching status, flag, or attribute filters.", unit_next),
-        ("unit.list", "unit_list", "List units matching scope, flag/flags_any, status, or attribute filters (supports compact=True to flatten flags/drop timestamps, and paginated=True returning {items, returned, total_matching, has_more}).", unit_list),
+        ("unit.list", "unit_list", "List units matching scope, flag/flags_any, status, or attribute filters (supports compact=True, fields=[...] projection, and paginated=True returning {items, returned, total_matching, has_more}; paginate large sweeps e.g. limit=20 with offset).", unit_list),
         ("unit.put", "unit_put", "Write or update unit translation, notes, status, flags, or attributes (supports compact=True to return {id, seq, status, flags}).", unit_put),
         ("unit.put_batch", "unit_put_batch", "Apply multiple unit updates ({unit_id, target_text?, notes?, status?, set_flags?, clear_flags?, attributes?, reason?}) in one transaction with a single export.", unit_put_batch),
         ("unit.flag", "unit_flag", "Set or clear flags on one or more units.", unit_flag),
@@ -487,7 +498,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         ("term.get", "term_get", "Fetch a glossary term by ID or source term.", term_get),
         ("term.list", "term_list", "List glossary terms (supports compact=True and paginated=True returning {items, returned, has_more}).", term_list),
         ("term.lock", "term_lock", "Lock or unlock a canonical glossary term.", term_lock),
-        ("term.scan", "term_scan", "Scan raw text or a unit window for matching glossary terms and entities (CJK substring, spaced-script word boundaries, and '*' / 're:' inflection patterns).", term_scan),
+        ("term.scan", "term_scan", "Scan raw text or a unit window for matching glossary terms and entities (CJK substring, spaced-script word boundaries, and '*' / 're:' inflection patterns; pass compact=True to drop term aliases/timestamps and flatten matched entries).", term_scan),
         ("search.units", "search_units", "Search units across source, target, and notes (CJK + Latin).", search_units),
         ("search.glossary", "search_glossary", "Search glossary terms, aliases, and notes.", search_glossary),
         ("search.summaries", "search_summaries", "Search summaries and look-ahead notes.", search_summaries),

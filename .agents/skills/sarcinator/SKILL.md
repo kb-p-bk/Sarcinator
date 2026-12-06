@@ -31,15 +31,15 @@ See [cli_and_tools.md](./references/cli_and_tools.md) for the complete tool and 
 
 ### 2. Context-Aware Translation (`translator` or `admin`)
 1. Pick the next work item: `unit_next(without_flag="translated", scope=...)` (or `unit_list(flag="needs_revisit")`).
-2. Read surrounding context: `unit_window(unit_id, before=5, after=3)`.
-3. Retrieve relevant terminology and character cards automatically: `term_scan(unit_id=..., before=2, after=2)`.
+2. Read surrounding context: `unit_window(unit_id, before=5, after=3, compact=True)` (pass `fields=["id", "seq", "target_text"]` when sweeping notes/review only).
+3. Retrieve relevant terminology and character cards automatically: `term_scan(unit_id=..., before=2, after=2, compact=True)` (pass `compact=True` on wide windows to drop term aliases/timestamps).
 4. Check existing recaps, handoff notes, and look-ahead summaries (`summary_list`) or search prior occurrences (`search_units`, `search_glossary`).
 5. Write translations or notes:
    - Single unit: `unit_put(..., compact=True)` (returns concise `{id, seq, status, flags}`).
    - Multi-unit batch (notes pass, bulk edits): `unit_put_batch(updates=[...])` executes all updates in one transaction and triggers a single `on_write` export.
    - Set `set_flags=["translated"]` once translated.
    - Add attention flags such as `needs_revisit`, `uncertain_term`, `honorific_check`, `style_polish`, `continuity_check`, `source_typo`, or custom flags (with optional `{"flag_name": {"note": "..."}}`) whenever something needs a second pass.
-   - For large lists, pass `compact=True` to `unit_list`, `term_list`, and `session_resume` to avoid verbose audit metadata and check `has_more` / `total_matching` in paginated responses.
+   - For large lists (e.g. a 70-unit notes pass), pass `compact=True`, optional `fields=[...]` (e.g. `["id", "seq", "target_text", "attributes"]`), and paginate in small batches (`limit=20, offset=0, 20, 40, ...`) using `has_more` / `total_matching` so tool responses stay inline.
 
 ### 3. Editorial Review & Locking (`editor` or `admin`)
 - Query flagged items: `unit_list(flag="needs_revisit")` or `unit_list(status="draft")`.

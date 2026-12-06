@@ -201,6 +201,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_uw.add_argument("--before", type=int, default=5)
     p_uw.add_argument("--after", type=int, default=3)
     p_uw.add_argument("--same-scope", action="store_true")
+    p_uw.add_argument("--compact", action="store_true")
+    p_uw.add_argument("--field", action="append", help="Project specific unit fields (repeatable or comma-separated)")
 
     p_un = sub_unit.add_parser("next")
     p_un.add_argument("--scope", default=None)
@@ -220,6 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ul.add_argument("--offset", type=int, default=0)
     p_ul.add_argument("--compact", action="store_true")
     p_ul.add_argument("--paginated", action="store_true")
+    p_ul.add_argument("--field", action="append", help="Project specific unit fields (repeatable or comma-separated)")
 
     p_up = sub_unit.add_parser("put")
     p_up.add_argument("unit_id")
@@ -375,6 +378,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ts.add_argument("--after", type=int, default=0)
     p_ts.add_argument("--scope", default=None)
     p_ts.add_argument("--no-entities", action="store_true")
+    p_ts.add_argument("--compact", action="store_true")
 
     # search
     p_srch = sub.add_parser("search", help="Search units, glossary, and summaries")
@@ -654,11 +658,18 @@ def _dispatch(args: argparse.Namespace) -> Any:
         if args.subcommand == "get":
             return gw.unit_get(args.unit_id)
         if args.subcommand == "window":
+            fields_arg = (
+                [f.strip() for v in args.field for f in v.split(",") if f.strip()]
+                if args.field
+                else None
+            )
             return gw.unit_window(
                 args.unit_id,
                 before=args.before,
                 after=args.after,
                 same_scope_only=args.same_scope,
+                compact=args.compact,
+                fields=fields_arg,
             )
         if args.subcommand == "next":
             return gw.unit_next(
@@ -669,6 +680,11 @@ def _dispatch(args: argparse.Namespace) -> Any:
                 attr_filters=_parse_kv(args.attr) or None,
             )
         if args.subcommand == "list":
+            fields_arg = (
+                [f.strip() for v in args.field for f in v.split(",") if f.strip()]
+                if args.field
+                else None
+            )
             return gw.unit_list(
                 scope=args.scope,
                 flag=args.flag,
@@ -680,6 +696,7 @@ def _dispatch(args: argparse.Namespace) -> Any:
                 offset=args.offset,
                 compact=args.compact,
                 paginated=args.paginated,
+                fields=fields_arg,
             )
         if args.subcommand == "put":
             return gw.unit_put(
@@ -812,6 +829,7 @@ def _dispatch(args: argparse.Namespace) -> Any:
                 after=args.after,
                 scope=args.scope,
                 include_entities=not args.no_entities,
+                compact=args.compact,
             )
 
     if args.command == "search":

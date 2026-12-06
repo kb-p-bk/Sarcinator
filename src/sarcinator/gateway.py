@@ -116,6 +116,12 @@ def _compact_unit(
     return out
 
 
+def _project_unit_fields(u_plain: dict[str, Any], fields: list[str] | None) -> dict[str, Any]:
+    if not fields:
+        return u_plain
+    return {k: u_plain[k] for k in fields if k in u_plain}
+
+
 def _compact_term(t_plain: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": t_plain["id"],
@@ -147,6 +153,37 @@ def _compact_summary(s_plain: dict[str, Any]) -> dict[str, Any]:
     for key in ("scope_id", "start_unit_id", "end_unit_id"):
         if s_plain.get(key):
             out[key] = s_plain[key]
+    return out
+
+
+def _compact_scan_term(hit: dict[str, Any]) -> dict[str, Any]:
+    t_plain = hit["term"]
+    out: dict[str, Any] = {
+        "id": t_plain["id"],
+        "source_term": t_plain["source_term"],
+        "target_term": t_plain["target_term"],
+    }
+    if t_plain.get("category") and t_plain["category"] != "general":
+        out["category"] = t_plain["category"]
+    if t_plain.get("usage_notes"):
+        out["usage_notes"] = t_plain["usage_notes"]
+    out["matched_forms"] = hit["matched_forms"]
+    out["count"] = hit["count"]
+    return out
+
+
+def _compact_scan_entity(hit: dict[str, Any]) -> dict[str, Any]:
+    e_plain = hit["entity"]
+    out: dict[str, Any] = {
+        "id": e_plain["id"],
+        "canonical_name": e_plain["canonical_name"],
+        "target_name": e_plain["target_name"],
+        "kind": e_plain["kind"],
+    }
+    if e_plain.get("voice_notes"):
+        out["voice_notes"] = e_plain["voice_notes"]
+    out["matched_forms"] = hit["matched_forms"]
+    out["count"] = hit["count"]
     return out
 
 
@@ -381,10 +418,12 @@ class WorkbenchGateway:
         before: int = 5,
         after: int = 3,
         same_scope_only: bool = False,
+        compact: bool = False,
+        fields: list[str] | None = None,
     ) -> dict[str, Any]:
         self.policy.require_tool("unit.window")
         with self._conn() as conn:
-            return to_plain(
+            win = to_plain(
                 get_unit_window(
                     conn,
                     unit_id,
@@ -394,6 +433,15 @@ class WorkbenchGateway:
                     include_target=self.policy.can_read_target(),
                 )
             )
+        if compact or fields:
+            def _shape(u: dict[str, Any]) -> dict[str, Any]:
+                shaped = _compact_unit(u) if compact else u
+                return _project_unit_fields(shaped, fields)
+
+            win["before"] = [_shape(u) for u in win["before"]]
+            win["center"] = _shape(win["center"])
+            win["after"] = [_shape(u) for u in win["after"]]
+        return win
 
     def unit_next(
         self,
@@ -433,6 +481,7 @@ class WorkbenchGateway:
         offset: int = 0,
         compact: bool = False,
         paginated: bool = False,
+        fields: list[str] | None = None,
     ) -> list[dict[str, Any]] | dict[str, Any]:
         self.policy.require_tool("unit.list")
         with self._conn() as conn:
@@ -455,6 +504,8 @@ class WorkbenchGateway:
             )
             if compact:
                 units_out = [_compact_unit(u) for u in units_out]
+            if fields:
+                units_out = [_project_unit_fields(u, fields) for u in units_out]
             if not paginated:
                 return units_out
             total = count_units(
@@ -1063,21 +1114,30 @@ class WorkbenchGateway:
         after: int = 0,
         scope: str | None = None,
         include_entities: bool = True,
+        compact: bool = False,
     ) -> dict[str, Any]:
         self.policy.require_tool("term.scan")
         if unit_id is not None:
             self.policy.require_permission("units:read_source")
         with self._conn() as conn:
-            res = scan_terms(
-                conn,
-                text=text,
-                unit_id=unit_id,
-                before=before,
-                after=after,
-                scope=scope,
-                include_entities=include_entities and self.policy.has_permission("entities:read"),
+            res = to_plain(
+                scan_terms(
+                    conn,
+                    text=text,
+                    unit_id=unit_id,
+                    before=before,
+                    after=after,
+                    scope=scope,
+                    include_entities=include_entities and self.policy.has_permission("entities:read"),
+                )
             )
-            return to_plain(res)
+        if not compact:
+            return res
+        return {
+            "text_length": res["text_length"],
+            "terms": [_compact_scan_term(h) for h in res["terms"]],
+            "entities": [_compact_scan_entity(h) for h in res["entities"]],
+        }
 
     def search_units(
         self,

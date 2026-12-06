@@ -247,6 +247,27 @@ def test_mcp_server_role_filtered_tools_and_execution(tmp_path: Path) -> None:
         assert tbatch_payload["updated"] == 2
         assert tbatch_payload["terms"][1]["locked"] is True
 
+        scan_compact_res = await admin_srv.call_tool(
+            "term_scan", {"text": "勇者と魔王", "compact": True}
+        )
+        assert not scan_compact_res.is_error
+        scan_compact_payload = json.loads(scan_compact_res.content[0].text)
+        assert "aliases" not in scan_compact_payload["terms"][0]
+
+        win_proj_res = await admin_srv.call_tool(
+            "unit_window",
+            {
+                "unit_id": "ch01.u0001",
+                "before": 0,
+                "after": 1,
+                "compact": True,
+                "fields": ["id", "flags"],
+            },
+        )
+        assert not win_proj_res.is_error
+        win_proj_payload = json.loads(win_proj_res.content[0].text)
+        assert list(win_proj_payload["center"].keys()) == ["id", "flags"]
+
         # Translator MCP server hides term_lock & unit_revert, and blocks writing to locked unit
         ed_srv = create_mcp_server(ctx, role="editor")
         await ed_srv.call_tool(
@@ -393,4 +414,33 @@ def test_cli_batch_compact_paginated_and_resume(tmp_path: Path, capsys: object) 
         == 0
     )
     assert json.loads(capsys.readouterr().out)["flagged_units"] == []  # type: ignore[attr-defined]
+
+    assert (
+        cli_main(
+            ["--project", str(proj_dir), "--json", "term", "scan", "--text", "praetorem", "--compact"]
+        )
+        == 0
+    )
+    scan_cli = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert scan_cli["terms"][0]["source_term"] == "praetor"
+    assert "aliases" not in scan_cli["terms"][0]
+
+    assert (
+        cli_main(
+            [
+                "--project",
+                str(proj_dir),
+                "--json",
+                "unit",
+                "window",
+                "brutus.u0001",
+                "--compact",
+                "--field",
+                "id,flags",
+            ]
+        )
+        == 0
+    )
+    win_cli = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert list(win_cli["center"].keys()) == ["id", "flags"]
 

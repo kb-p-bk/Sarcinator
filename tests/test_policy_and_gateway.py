@@ -322,4 +322,32 @@ def test_batch_put_compact_pagination_and_nonterminal_resume(tmp_path: Path, mon
     with pytest.raises(Exception):
         admin.term_get("censor")
 
+    # Compact term_scan (terms + entities) and fields projection on unit_list & unit_window
+    admin.entity_put(canonical_name="Cicero", target_name="Cicero", aliases=["Ciceron*"], voice_notes="Orator")
+    scan_compact = tr.term_scan(text="consul praetor Ciceronem", compact=True)
+    assert len(scan_compact["terms"]) == 2
+    t0 = scan_compact["terms"][0]
+    assert set(t0.keys()) >= {"id", "source_term", "target_term", "matched_forms", "count"}
+    assert "aliases" not in t0
+    assert "created_at" not in t0
+    assert "locked" not in t0
+    e0 = scan_compact["entities"][0]
+    assert e0["canonical_name"] == "Cicero"
+    assert e0["voice_notes"] == "Orator"
+    assert "aliases" not in e0
+    assert "traits" not in e0
+
+    proj_list = tr.unit_list(
+        scope="brutus", compact=True, paginated=True, fields=["id", "target_text"]
+    )
+    assert proj_list["items"][0] == {"id": "brutus.u0001", "target_text": "[1] First EN."}
+    assert proj_list["items"][3] == {"id": "brutus.u0004"}
+
+    proj_win = tr.unit_window(
+        "brutus.u0002", before=1, after=1, compact=True, fields=["id", "seq", "flags"]
+    )
+    assert proj_win["before"] == [{"id": "brutus.u0001", "seq": 1, "flags": ["translated"]}]
+    assert proj_win["center"]["id"] == "brutus.u0002"
+    assert "source_text" not in proj_win["center"]
+
 

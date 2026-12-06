@@ -59,12 +59,12 @@ sarcinator --project ./my_novel ingest-text ./ch01.txt --scope ch01 --title "Cha
 # 3. Bootstrap a session in one call, or inspect next unit & window
 sarcinator --project ./my_novel --json resume --scope ch01 --compact
 sarcinator --project ./my_novel --json unit next --without-flag translated
-sarcinator --project ./my_novel --json unit window ch01.u0001 --before 3 --after 3
+sarcinator --project ./my_novel --json unit window ch01.u0001 --before 3 --after 3 --compact
 
 # 4. Manage glossary terms (single or batch, '*' stem wildcards and 're:' regexes) and scan text
 sarcinator --project ./my_novel term put "魔法学院" --target "Magic Academy" --locked
 sarcinator --project ./my_novel --json term put-batch --file ./terms.json
-sarcinator --project ./my_novel --json term scan --unit ch01.u0001
+sarcinator --project ./my_novel --json term scan --unit ch01.u0001 --compact
 
 # 5. Write translations (single or atomic batch), mark flags, check recent edits, and search back
 sarcinator --project ./my_novel unit put ch01.u0001 \
