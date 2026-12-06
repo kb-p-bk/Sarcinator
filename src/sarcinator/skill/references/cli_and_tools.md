@@ -1,0 +1,72 @@
+# Sarcinator Tool & CLI Reference
+
+## MCP Tools (Underscore Names)
+
+- **Session & Progress:** `session_resume`, `project_info`, `flag_define`, `flag_list`, `attr_define`, `attr_list`
+- **Scopes & Canonical Import:** `scope_upsert`, `scope_list`, `unit_import`
+- **Units, Flags & Revisions:** `unit_get`, `unit_window`, `unit_next`, `unit_list`, `unit_put`, `unit_put_batch`, `unit_flag`, `unit_attr`, `unit_history`, `unit_recent_revisions`, `unit_revert`
+- **Summaries & Entities:** `summary_put`, `summary_get`, `summary_list`, `summary_delete`, `entity_put`, `entity_get`, `entity_list`, `entity_state_add`, `entity_state_list`
+- **Glossary & CJK Scanner:** `term_put`, `term_put_batch`, `term_get`, `term_list`, `term_lock`, `term_scan`
+- **Search & Export:** `search_units`, `search_glossary`, `search_summaries`, `export_run`
+
+## Built-in Unit Flags
+
+- **Progress:** `translated`, `reviewed`, `locked`
+- **Attention / Revisit:** `needs_revisit`, `uncertain_term`, `honorific_check`, `style_polish`, `continuity_check`, `source_typo`
+- Custom flags can be declared at `init`, in `unit_import` (`flag_definitions`), via `flag_define`, or ad-hoc on `unit_put` / `unit_flag`.
+
+## Common CLI Equivalents
+
+Global flags must precede the subcommand:
+
+```bash
+sarcinator --project <dir> --role <role> --json resume --scope ch01 --compact [--no-recent] [--no-flagged] [--no-next-window]
+sarcinator --project <dir> --role <role> --json info
+sarcinator --project <dir> --json unit next --without-flag translated
+sarcinator --project <dir> --json unit window ch01.u0005 --before 5 --after 3 --compact --field id,target_text
+sarcinator --project <dir> --json unit list --flag needs_revisit --compact --paginated --limit 20 --offset 0
+sarcinator --project <dir> --json unit list --order-by updated_at_desc --limit 10 --compact
+sarcinator --project <dir> --json unit recent-revisions --limit 10
+sarcinator --project <dir> --json unit put ch01.u0005 --target "..." --flag translated --flag needs_revisit --compact
+sarcinator --project <dir> --json unit put-batch --file ./batch_updates.json   # pass --full to disable compact return
+sarcinator --project <dir> --json term put-batch --file ./batch_terms.json     # pass --full to disable compact return
+sarcinator --project <dir> --json unit flag ch01.u0005 --clear needs_revisit --set reviewed
+sarcinator --project <dir> --json term scan --unit ch01.u0005 --before 2 --after 2 --compact
+sarcinator --project <dir> --json term scan --text "raw CJK or Latin passage"
+sarcinator --project <dir> --json search units "query" --field source --field target
+sarcinator --project <dir> --json summary put --kind handoff --scope ch01 --title "Handoff" --content "..."
+sarcinator --project <dir> --json summary put --kind lookahead --scope ch02 --title "Ch 2" --content "..."
+sarcinator --project <dir> --json export --all
+```
+
+### Glossary Inflection Patterns (`aliases`)
+For inflected languages (Latin, Greek, etc.), `term_put(..., aliases=[...])` supports:
+- **Stem wildcards (`*`):** `"consul*"` matches `consul`, `consulis`, `consulem`, `consulibus`; multi-word `"re* public*"` matches `res publica`, `rei publicae`, `rem publicam`, `re publica`.
+- **Regex (`re:...`):** `"re:pontif(?:ex|ic\\w*)"` for irregular stems.
+- Spaced scripts (including diacritics) automatically enforce Unicode word boundaries so `res` will not match inside `praesertim` or `oratores`.
+
+### Export Configuration (`sarcinator.toml` `[export]`)
+- `mode = "on_write" | "manual"`
+- `include_notes_in_target = true|false` (renders `unit.notes` as `> ` blockquotes in `exports/target/<scope>.md`)
+- `include_flag_notes_in_target = true|false` and `include_flag_notes_in_bilingual = true|false` (surface non-empty flag notes such as `source_typo` / `textual_crux` without duplicating into `unit.notes`; `sarcinator.toml` edits hot-reload automatically on export or `project_info`)
+- `target_unit_label_attr = "<attr>"` (renders section/unit headings in target exports)
+
+## Canonical JSON Import Shape
+
+External parsers feed `unit_import` or `sarcinator import --file <path.json|jsonl>`:
+
+```json
+{
+  "flag_definitions": [{"name": "system_window", "category": "custom"}],
+  "attr_definitions": [{"name": "speaker", "target_kind": "unit", "value_type": "string"}],
+  "scope": {"slug": "ch01", "title": "Chapter 1", "kind": "chapter", "seq": 1},
+  "units": [
+    {
+      "seq": 1,
+      "source_text": "...",
+      "attributes": {"speaker": "Narrator"},
+      "flags": ["system_window"]
+    }
+  ]
+}
+```

@@ -157,6 +157,16 @@ def test_mcp_server_role_filtered_tools_and_execution(tmp_path: Path) -> None:
         expected_mcp_names = {name.replace(".", "_") for name in info_data["role"]["allowed_tools"]}
         assert expected_mcp_names == admin_tools
 
+        # Bundled SKILL.md resources are exposed over MCP for any workspace
+        resources = await admin_srv.list_resources()
+        resource_uris = {str(r.uri) for r in resources}
+        assert {"sarcinator://skill", "sarcinator://skill/cli-and-tools"}.issubset(resource_uris)
+        assert "sarcinator://skill" in (admin_srv.instructions or "")
+        skill_blocks = list(await admin_srv.read_resource("sarcinator://skill"))
+        assert "# Sarcinator Translation Workbench" in skill_blocks[0].content
+        ref_blocks = list(await admin_srv.read_resource("sarcinator://skill/cli-and-tools"))
+        assert "# Sarcinator Tool & CLI Reference" in ref_blocks[0].content
+
         # Import via admin MCP tool
         imp_res = await admin_srv.call_tool(
             "unit_import",
@@ -453,4 +463,16 @@ def test_cli_batch_compact_paginated_and_resume(tmp_path: Path, capsys: object) 
     assert "\n" not in win_raw.strip()
     win_cli = json.loads(win_raw)
     assert list(win_cli["center"].keys()) == ["id", "flags"]
+
+
+def test_bundled_skill_matches_workspace_skill() -> None:
+    from sarcinator.skill import read_cli_and_tools_markdown, read_skill_markdown
+
+    repo_root = Path(__file__).resolve().parent.parent
+    ws_skill = (repo_root / ".agents" / "skills" / "sarcinator" / "SKILL.md").read_text(encoding="utf-8")
+    ws_ref = (repo_root / ".agents" / "skills" / "sarcinator" / "references" / "cli_and_tools.md").read_text(
+        encoding="utf-8"
+    )
+    assert read_skill_markdown() == ws_skill
+    assert read_cli_and_tools_markdown() == ws_ref
 

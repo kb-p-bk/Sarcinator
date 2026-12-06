@@ -16,6 +16,7 @@ from mcp.types import CallToolResult, TextContent
 from sarcinator.config import ProjectContext
 from sarcinator.errors import SarcinatorError
 from sarcinator.gateway import WorkbenchGateway
+from sarcinator.skill import read_cli_and_tools_markdown, read_skill_markdown
 from sarcinator.tool_registry import build_gateway_tools
 
 
@@ -62,7 +63,12 @@ def create_mcp_server(
 
     instructions = (
         f"Sarcinator translation workbench ({ctx.config.source_lang} -> {ctx.config.target_lang}). "
-        f"Active role: {gw.policy.role}. Only tools permitted for this role are exposed."
+        f"Active role: {gw.policy.role}. Only tools permitted for this role are exposed. "
+        "Workflow: start with session_resume(compact=True), read windows/terms with "
+        "unit_window(..., compact=True) and term_scan(..., compact=True), write via "
+        "unit_put / unit_put_batch / term_put_batch, and save checkpoints with "
+        "summary_put(kind='handoff'). Read MCP resource 'sarcinator://skill' "
+        "(and 'sarcinator://skill/cli-and-tools') for full usage instructions."
     )
     server = MCPServer(
         name=f"sarcinator-{gw.policy.role}",
@@ -70,6 +76,26 @@ def create_mcp_server(
         instructions=instructions,
         log_level="WARNING",
     )
+
+    @server.resource(
+        "sarcinator://skill",
+        name="sarcinator_skill",
+        title="Sarcinator Skill Guide",
+        description="Composable translation, review, glossary, and session workflows for Sarcinator.",
+        mime_type="text/markdown",
+    )
+    def skill_resource() -> str:
+        return read_skill_markdown()
+
+    @server.resource(
+        "sarcinator://skill/cli-and-tools",
+        name="sarcinator_cli_and_tools",
+        title="Sarcinator Tool & CLI Reference",
+        description="Complete MCP tool catalog, built-in flags, CLI equivalents, inflection patterns, export config, and JSON import schema.",
+        mime_type="text/markdown",
+    )
+    def skill_cli_and_tools_resource() -> str:
+        return read_cli_and_tools_markdown()
 
     for tool in build_gateway_tools(gw):
         compact_param = inspect.signature(tool.fn).parameters.get("compact")
