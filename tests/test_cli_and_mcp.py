@@ -233,6 +233,20 @@ def test_mcp_server_role_filtered_tools_and_execution(tmp_path: Path) -> None:
         assert batch_payload["updated"] == 1
         assert batch_payload["units"][0]["flags"] == [{"source_typo": "Check kanji"}]
 
+        tbatch_res = await admin_srv.call_tool(
+            "term_put_batch",
+            {
+                "terms": [
+                    {"source_term": "魔王", "target_term": "Demon Lord"},
+                    {"source_term": "聖剣", "target_term": "Holy Sword", "locked": True},
+                ]
+            },
+        )
+        assert not tbatch_res.is_error
+        tbatch_payload = json.loads(tbatch_res.content[0].text)
+        assert tbatch_payload["updated"] == 2
+        assert tbatch_payload["terms"][1]["locked"] is True
+
         # Translator MCP server hides term_lock & unit_revert, and blocks writing to locked unit
         ed_srv = create_mcp_server(ctx, role="editor")
         await ed_srv.call_tool(
@@ -325,6 +339,21 @@ def test_cli_batch_compact_paginated_and_resume(tmp_path: Path, capsys: object) 
     assert term_out["returned"] == 1
     assert "created_at" not in term_out["items"][0]
 
+    term_batch_file = tmp_path / "term_batch.json"
+    term_batch_file.write_text(
+        json.dumps(
+            [
+                {"source_term": "praetor", "target_term": "praetor", "aliases": ["praetor*"]},
+                {"source_term": "tribunus", "target_term": "tribune"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert cli_main(["--project", str(proj_dir), "--json", "term", "put-batch", "--file", str(term_batch_file)]) == 0
+    tbatch_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert tbatch_out["updated"] == 2
+    assert "created_at" not in tbatch_out["terms"][0]
+
     assert (
         cli_main(
             [
@@ -345,4 +374,23 @@ def test_cli_batch_compact_paginated_and_resume(tmp_path: Path, capsys: object) 
     assert resume_out["recent_units"] == []
     assert resume_out["next_window"] is None
     assert [u["id"] for u in resume_out["flagged_units"]] == ["brutus.u0001"]
+    assert "source_text" not in resume_out["flagged_units"][0]
+    assert "target_text" not in resume_out["flagged_units"][0]
+
+    assert (
+        cli_main(
+            [
+                "--project",
+                str(proj_dir),
+                "--json",
+                "resume",
+                "--scope",
+                "brutus",
+                "--compact",
+                "--no-flagged",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["flagged_units"] == []  # type: ignore[attr-defined]
 

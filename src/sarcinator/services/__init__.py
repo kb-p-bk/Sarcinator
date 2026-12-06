@@ -5,6 +5,7 @@ from sarcinator.services.glossary import (
     list_terms,
     lock_term,
     put_term,
+    put_terms_batch,
     scan_terms,
 )
 from sarcinator.services.importer import (
@@ -87,6 +88,7 @@ __all__ = [
     "put_entity",
     "put_summary",
     "put_term",
+    "put_terms_batch",
     "put_unit",
     "put_units_batch",
     "revert_unit",

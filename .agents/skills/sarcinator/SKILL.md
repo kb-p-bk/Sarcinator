@@ -21,7 +21,7 @@ See [cli_and_tools.md](./references/cli_and_tools.md) for the complete tool and 
 ## Composable Workflows
 
 ### 0. Starting or Resuming a Session
-- **Start:** Call `session_resume(scope=..., compact=True)` first. In a single call it returns progress counts, `handoff` / `style` / `recap` / `lookahead` summaries, recently modified units and revisions (`updated_at DESC`), flagged attention units (by default any unit with a non-terminal flag outside `translated`/`reviewed`/`locked`), the next untranslated unit with its context window, and matched glossary/entity terms. Use `include_recent=False` or `include_next_window=False` when doing dedicated notes or review passes.
+- **Start:** Call `session_resume(scope=..., compact=True)` first. In a single call it returns progress counts, `handoff` / `style` / `recap` / `lookahead` summaries, recently modified units and revisions (`updated_at DESC`), flagged attention units (index-only `{id, seq, status, flags, attributes}` in `compact=True` mode; by default matching any non-terminal flag outside `translated`/`reviewed`/`locked`), the next untranslated unit with its context window, and matched glossary/entity terms. Use `include_recent=False`, `include_flagged=False`, or `include_next_window=False` when doing dedicated passes.
 - **Checkpoint / End of Session:** Save translator handoff notes separately from story recaps with `summary_put(kind="handoff", title="Session handoff", content="...")` (mentioning where you stopped, draft/reviewed status, and open questions).
 
 ### 1. Look-Ahead Summarization (`lookahead` or `admin`)
@@ -45,7 +45,7 @@ See [cli_and_tools.md](./references/cli_and_tools.md) for the complete tool and 
 - Query flagged items: `unit_list(flag="needs_revisit")` or `unit_list(status="draft")`.
 - Verify consistency across chapters with `search_units` and `term_list`.
 - Finalize approved units via `unit_put(..., status="locked", set_flags=["reviewed", "locked"], clear_flags=["needs_revisit"])`.
-- Lock verified glossary entries with `term_lock` (or `term_put(..., locked=True)`).
+- Lock verified glossary entries with `term_lock` (or `term_put(..., locked=True)` / `term_put_batch`).
 - Use `unit_history` and `unit_revert` if an edit needs to be rolled back.
 
 ### 4. Memory-Only / Zero-Ingestion Mode

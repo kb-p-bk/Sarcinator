@@ -165,7 +165,7 @@ def test_batch_put_compact_pagination_and_nonterminal_resume(tmp_path: Path, mon
             "scope": {"slug": "brutus", "title": "Brutus"},
             "units": [
                 {"source_text": "[1] First."},
-                {"source_text": "[2] Second."},
+                {"source_text": "[2] Second.", "attributes": {"section": "2"}},
                 {"source_text": "[3] Third."},
                 {"source_text": "[4] Fourth."},
             ],
@@ -254,6 +254,21 @@ def test_batch_put_compact_pagination_and_nonterminal_resume(tmp_path: Path, mon
     flagged_ids = [u["id"] for u in resume["flagged_units"]]
     assert flagged_ids == ["brutus.u0002", "brutus.u0003"]
     assert "created_at" not in resume["flagged_units"][0]
+    # Compact session_resume keeps flagged_units index-only (no source_text / target_text / notes)
+    assert "source_text" not in resume["flagged_units"][0]
+    assert "target_text" not in resume["flagged_units"][0]
+    assert "notes" not in resume["flagged_units"][0]
+    assert resume["flagged_units"][0]["attributes"] == {"section": "2"}
+
+    # include_flagged=False skips flagged_units altogether
+    resume_no_flagged = tr.session_resume(
+        scope="brutus",
+        include_recent=False,
+        include_flagged=False,
+        include_next_window=False,
+        compact=True,
+    )
+    assert resume_no_flagged["flagged_units"] == []
 
     resume_with_next = tr.session_resume(
         scope="brutus",
@@ -275,5 +290,36 @@ def test_batch_put_compact_pagination_and_nonterminal_resume(tmp_path: Path, mon
             ]
         )
     assert admin.unit_get("brutus.u0004")["target_text"] == ""
+
+    # Batch glossary upsert (single export + atomic lock enforcement)
+    export_calls.clear()
+    glossary_calls: list[bool] = []
+    monkeypatch.setattr(
+        tr.projector,
+        "maybe_auto_export",
+        lambda conn, *, glossary=False, **kw: glossary_calls.append(glossary) or [],
+    )
+    tbatch = tr.term_put_batch(
+        [
+            {"source_term": "consul", "target_term": "consul", "usage_notes": "Updated in batch"},
+            {"source_term": "praetor", "target_term": "praetor", "aliases": ["praetor*"]},
+        ]
+    )
+    assert tbatch["updated"] == 2
+    assert len(glossary_calls) == 1
+    assert glossary_calls[0] is True
+    assert "created_at" not in tbatch["terms"][0]
+    assert tr.term_get("praetor")["aliases"] == ["praetor*"]
+
+    # Translator cannot lock terms in a batch; entire batch rolls back before writing
+    with pytest.raises(PermissionDeniedError):
+        tr.term_put_batch(
+            [
+                {"source_term": "censor", "target_term": "censor"},
+                {"source_term": "aedilis", "target_term": "aedile", "locked": True},
+            ]
+        )
+    with pytest.raises(Exception):
+        admin.term_get("censor")
 
 

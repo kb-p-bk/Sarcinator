@@ -6,7 +6,7 @@
 - **Scopes & Canonical Import:** `scope_upsert`, `scope_list`, `unit_import`
 - **Units, Flags & Revisions:** `unit_get`, `unit_window`, `unit_next`, `unit_list`, `unit_put`, `unit_put_batch`, `unit_flag`, `unit_attr`, `unit_history`, `unit_recent_revisions`, `unit_revert`
 - **Summaries & Entities:** `summary_put`, `summary_get`, `summary_list`, `summary_delete`, `entity_put`, `entity_get`, `entity_list`, `entity_state_add`, `entity_state_list`
-- **Glossary & CJK Scanner:** `term_put`, `term_get`, `term_list`, `term_lock`, `term_scan`
+- **Glossary & CJK Scanner:** `term_put`, `term_put_batch`, `term_get`, `term_list`, `term_lock`, `term_scan`
 - **Search & Export:** `search_units`, `search_glossary`, `search_summaries`, `export_run`
 
 ## Built-in Unit Flags
@@ -29,6 +29,7 @@ sarcinator --project <dir> --json unit list --order-by updated_at_desc --limit 1
 sarcinator --project <dir> --json unit recent-revisions --limit 10
 sarcinator --project <dir> --json unit put ch01.u0005 --target "..." --flag translated --flag needs_revisit --compact
 sarcinator --project <dir> --json unit put-batch --file ./batch_updates.json
+sarcinator --project <dir> --json term put-batch --file ./batch_terms.json
 sarcinator --project <dir> --json unit flag ch01.u0005 --clear needs_revisit --set reviewed
 sarcinator --project <dir> --json term scan --unit ch01.u0005 --before 2 --after 2
 sarcinator --project <dir> --json term scan --text "raw CJK or Latin passage"

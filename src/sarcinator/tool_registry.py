@@ -236,6 +236,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         attention_flags: list[str] | None = None,
         include_terms_in_window: bool = True,
         include_recent: bool = True,
+        include_flagged: bool = True,
         include_next_window: bool = True,
         compact: bool = False,
     ) -> dict[str, Any]:
@@ -248,6 +249,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             attention_flags=attention_flags,
             include_terms_in_window=include_terms_in_window,
             include_recent=include_recent,
+            include_flagged=include_flagged,
             include_next_window=include_next_window,
             compact=compact,
         )
@@ -354,6 +356,12 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             scope=scope,
             term_id=term_id,
         )
+
+    def term_put_batch(
+        terms: list[dict[str, Any]],
+        compact: bool = True,
+    ) -> dict[str, Any]:
+        return gw.term_put_batch(terms, compact=compact)
 
     def term_get(term_id_or_source: str, scope: str | None = None) -> dict[str, Any]:
         return gw.term_get(term_id_or_source, scope=scope)
@@ -464,7 +472,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         ("unit.history", "unit_history", "Inspect revision history for a unit.", unit_history),
         ("unit.recent_revisions", "unit_recent_revisions", "List the most recent revisions across the project or a scope (for out-of-order edit tracking).", unit_recent_revisions),
         ("unit.revert", "unit_revert", "Undo a revision (mode='undo', restores old_value from before revision_id) or restore a revision snapshot (mode='restore', restores new_value).", unit_revert),
-        ("session.resume", "session_resume", "One-call session bootstrap: returns counts, summaries, optional recent activity (include_recent), flagged units (attention_flags=null matches any non-terminal flag outside translated/reviewed/locked), next_unit window (include_next_window), and matched terms. Set compact=True to reduce token payload.", session_resume),
+        ("session.resume", "session_resume", "One-call session bootstrap: returns counts, summaries, optional recent activity (include_recent), flagged units (include_flagged; attention_flags=null matches any non-terminal flag outside translated/reviewed/locked), next_unit window (include_next_window), and matched terms. With compact=True, flagged_units omits source_text/target_text/notes ({id, seq, status, flags, attributes}).", session_resume),
         ("summary.put", "summary_put", "Create or update a summary (kinds: 'recap', 'lookahead', 'style', 'handoff', 'plot_thread', or custom).", summary_put),
         ("summary.get", "summary_get", "Fetch a summary by ID.", summary_get),
         ("summary.list", "summary_list", "List summaries filtered by scope or kind.", summary_list),
@@ -475,6 +483,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         ("entity.state_add", "entity_state_add", "Record a scope- or range-specific entity state evolution.", entity_state_add),
         ("entity.state_list", "entity_state_list", "List chronological state updates for an entity.", entity_state_list),
         ("term.put", "term_put", "Create or update a glossary term (aliases support '*' stem wildcards like 'consul*' / 're* public*' and 're:<pattern>' regexes).", term_put),
+        ("term.put_batch", "term_put_batch", "Create or update multiple glossary terms ({source_term, target_term?, aliases?, category?, usage_notes?, case_sensitive?, locked?, scope?, term_id?}) in one transaction with a single glossary export.", term_put_batch),
         ("term.get", "term_get", "Fetch a glossary term by ID or source term.", term_get),
         ("term.list", "term_list", "List glossary terms (supports compact=True and paginated=True returning {items, returned, has_more}).", term_list),
         ("term.lock", "term_lock", "Lock or unlock a canonical glossary term.", term_lock),

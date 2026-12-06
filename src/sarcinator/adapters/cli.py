@@ -272,6 +272,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_res.add_argument("--flagged-limit", type=int, default=10)
     p_res.add_argument("--no-terms", action="store_true")
     p_res.add_argument("--no-recent", action="store_true")
+    p_res.add_argument("--no-flagged", action="store_true")
     p_res.add_argument("--no-next-window", action="store_true")
     p_res.add_argument("--compact", action="store_true")
 
@@ -342,6 +343,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_tp.add_argument("--case-sensitive", action="store_true")
     p_tp.add_argument("--locked", action="store_true")
     p_tp.add_argument("--scope", default=None)
+
+    p_tpb = sub_term.add_parser("put-batch")
+    tpb_src = p_tpb.add_mutually_exclusive_group(required=True)
+    tpb_src.add_argument("--file", default=None, help="JSON array of glossary term objects")
+    tpb_src.add_argument("--stdin", action="store_true", help="Read JSON array from stdin")
+    p_tpb.add_argument("--full", action="store_true", help="Return full term objects instead of compact summaries")
 
     p_tg = sub_term.add_parser("get")
     p_tg.add_argument("term_id_or_source")
@@ -533,6 +540,7 @@ def _dispatch(args: argparse.Namespace) -> Any:
             flagged_limit=args.flagged_limit,
             include_terms_in_window=not args.no_terms,
             include_recent=not args.no_recent,
+            include_flagged=not args.no_flagged,
             include_next_window=not args.no_next_window,
             compact=args.compact,
         )
@@ -770,6 +778,14 @@ def _dispatch(args: argparse.Namespace) -> Any:
                 scope=args.scope,
                 term_id=args.term_id,
             )
+        if args.subcommand == "put-batch":
+            raw_terms = (
+                Path(args.file).read_text(encoding="utf-8")
+                if args.file
+                else sys.stdin.read()
+            )
+            parsed = json.loads(raw_terms)
+            return gw.term_put_batch(parsed, compact=not args.full)
         if args.subcommand == "get":
             return gw.term_get(args.term_id_or_source, scope=args.scope)
         if args.subcommand == "list":

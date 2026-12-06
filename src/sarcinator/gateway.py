@@ -47,6 +47,7 @@ from sarcinator.services import (
     put_entity,
     put_summary,
     put_term,
+    put_terms_batch,
     put_unit,
     put_units_batch,
     revert_unit,
@@ -93,7 +94,9 @@ def _compact_flags(flags: dict[str, Any]) -> list[Any]:
     return out
 
 
-def _compact_unit(u_plain: dict[str, Any], *, ack_only: bool = False) -> dict[str, Any]:
+def _compact_unit(
+    u_plain: dict[str, Any], *, ack_only: bool = False, include_text: bool = True
+) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": u_plain["id"],
         "seq": u_plain["seq"],
@@ -102,11 +105,12 @@ def _compact_unit(u_plain: dict[str, Any], *, ack_only: bool = False) -> dict[st
     }
     if ack_only:
         return out
-    out["source_text"] = u_plain["source_text"]
-    if u_plain.get("target_text"):
-        out["target_text"] = u_plain["target_text"]
-    if u_plain.get("notes"):
-        out["notes"] = u_plain["notes"]
+    if include_text:
+        out["source_text"] = u_plain["source_text"]
+        if u_plain.get("target_text"):
+            out["target_text"] = u_plain["target_text"]
+        if u_plain.get("notes"):
+            out["notes"] = u_plain["notes"]
     if u_plain.get("attributes"):
         out["attributes"] = u_plain["attributes"]
     return out
@@ -627,6 +631,7 @@ class WorkbenchGateway:
         attention_flags: list[str] | None = None,
         include_terms_in_window: bool = True,
         include_recent: bool = True,
+        include_flagged: bool = True,
         include_next_window: bool = True,
         compact: bool = False,
     ) -> dict[str, Any]:
@@ -682,27 +687,33 @@ class WorkbenchGateway:
                     get_recent_revisions(conn, scope=scope, limit=recent_limit)
                 )
 
-            if attention_flags is not None:
-                raw_flagged = to_plain(
-                    list_units(
-                        conn,
-                        scope=scope,
-                        flags_any=attention_flags,
-                        limit=flagged_limit,
-                        include_target=include_target,
+            flagged_units: list[dict[str, Any]] = []
+            if include_flagged:
+                if attention_flags is not None:
+                    raw_flagged = to_plain(
+                        list_units(
+                            conn,
+                            scope=scope,
+                            flags_any=attention_flags,
+                            limit=flagged_limit,
+                            include_target=include_target,
+                        )
                     )
-                )
-            else:
-                raw_flagged = to_plain(
-                    list_units(
-                        conn,
-                        scope=scope,
-                        exclude_flags_for_any=TERMINAL_PROGRESS_FLAGS,
-                        limit=flagged_limit,
-                        include_target=include_target,
+                else:
+                    raw_flagged = to_plain(
+                        list_units(
+                            conn,
+                            scope=scope,
+                            exclude_flags_for_any=TERMINAL_PROGRESS_FLAGS,
+                            limit=flagged_limit,
+                            include_target=include_target,
+                        )
                     )
+                flagged_units = (
+                    [_compact_unit(u, include_text=False) for u in raw_flagged]
+                    if compact
+                    else raw_flagged
                 )
-            flagged_units = [_compact_unit(u) for u in raw_flagged] if compact else raw_flagged
 
             nxt_plain: dict[str, Any] | None = None
             next_win: dict[str, Any] | None = None
@@ -945,6 +956,33 @@ class WorkbenchGateway:
             self.projector.maybe_auto_export(conn, glossary=True)
             return to_plain(term)
 
+    def term_put_batch(
+        self,
+        terms: list[dict[str, Any]],
+        *,
+        compact: bool = True,
+    ) -> dict[str, Any]:
+        self.policy.require_tool("term.put_batch")
+        for idx, item in enumerate(terms):
+            if not isinstance(item, dict):
+                raise ValueError(f"Batch term item {idx} must be a dict")
+            if item.get("locked") and not self.policy.can_lock_glossary():
+                raise PermissionDeniedError(
+                    f"Role {self.policy.role!r} lacks 'glossary:lock' permission"
+                )
+        with self._conn() as conn:
+            saved_terms = put_terms_batch(
+                conn,
+                terms,
+                force_locked=self.policy.can_lock_glossary(),
+            )
+            if saved_terms:
+                self.projector.maybe_auto_export(conn, glossary=True)
+            plain_list = to_plain(saved_terms)
+            if compact:
+                plain_list = [_compact_term(t) for t in plain_list]
+            return {"updated": len(plain_list), "terms": plain_list}
+
     def term_get(self, term_id_or_source: str, *, scope: str | None = None) -> dict[str, Any]:
         self.policy.require_tool("term.get")
         with self._conn() as conn:
@@ -988,6 +1026,33 @@ class WorkbenchGateway:
             term = lock_term(conn, term_id_or_source, locked=locked, scope=scope)
             self.projector.maybe_auto_export(conn, glossary=True)
             return to_plain(term)
+
+    def term_put_batch(
+        self,
+        terms: list[dict[str, Any]],
+        *,
+        compact: bool = True,
+    ) -> dict[str, Any]:
+        self.policy.require_tool("term.put_batch")
+        for idx, item in enumerate(terms):
+            if not isinstance(item, dict):
+                raise ValueError(f"Batch term item {idx} must be a dict")
+            if item.get("locked") and not self.policy.can_lock_glossary():
+                raise PermissionDeniedError(
+                    f"Role {self.policy.role!r} lacks 'glossary:lock' permission"
+                )
+        with self._conn() as conn:
+            saved_terms = put_terms_batch(
+                conn,
+                terms,
+                force_locked=self.policy.can_lock_glossary(),
+            )
+            if saved_terms:
+                self.projector.maybe_auto_export(conn, glossary=True)
+            plain_list = to_plain(saved_terms)
+            if compact:
+                plain_list = [_compact_term(t) for t in plain_list]
+            return {"updated": len(plain_list), "terms": plain_list}
 
     def term_scan(
         self,

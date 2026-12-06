@@ -37,6 +37,103 @@ def row_to_term(row: Any) -> GlossaryTerm:
     )
 
 
+def _put_term_tx(
+    conn: Connection,
+    *,
+    source_term: str,
+    target_term: str = "",
+    aliases: list[str] | None = None,
+    category: str = "general",
+    usage_notes: str = "",
+    case_sensitive: bool = False,
+    locked: bool = False,
+    scope: str | None = None,
+    term_id: str | None = None,
+    force_locked: bool = False,
+    now: str | None = None,
+) -> str:
+    clean_source = source_term.strip()
+    if not clean_source:
+        raise ValidationError("source_term must be non-empty")
+    ts = now or utc_now()
+
+    scope_id = resolve_scope_id(conn, scope)
+    if term_id:
+        tid = str(term_id).strip()
+        existing = conn.execute(
+            select(glossary_terms).where(glossary_terms.c.id == tid)
+        ).mappings().fetchone()
+    else:
+        scope_cond = (
+            glossary_terms.c.scope_id.is_(None)
+            if scope_id is None
+            else glossary_terms.c.scope_id == scope_id
+        )
+        existing = conn.execute(
+            select(glossary_terms).where(
+                glossary_terms.c.source_term == clean_source, scope_cond
+            )
+        ).mappings().fetchone()
+        tid = str(existing["id"]) if existing is not None else f"trm_{uuid.uuid4().hex[:12]}"
+
+    if existing is not None and bool(existing["locked"]) and not force_locked:
+        raise PermissionDeniedError(
+            f"Glossary term {clean_source!r} ({tid}) is locked; cannot modify without lock privileges"
+        )
+
+    clean_aliases = [str(a).strip() for a in (aliases or []) if str(a).strip()]
+    if existing is not None and aliases is None:
+        clean_aliases = json.loads(str(existing["aliases_json"]))
+    aliases_text = " | ".join(clean_aliases)
+
+    final_target = (
+        target_term.strip()
+        if target_term or existing is None
+        else str(existing["target_term"])
+    )
+    final_notes = (
+        usage_notes
+        if usage_notes or existing is None
+        else str(existing["usage_notes"])
+    )
+
+    if existing is None:
+        conn.execute(
+            insert(glossary_terms).values(
+                id=tid,
+                source_term=clean_source,
+                aliases_json=json.dumps(clean_aliases, ensure_ascii=False),
+                aliases_text=aliases_text,
+                target_term=final_target,
+                category=category.strip() or "general",
+                usage_notes=final_notes,
+                case_sensitive=1 if case_sensitive else 0,
+                locked=1 if locked else 0,
+                scope_id=scope_id,
+                created_at=ts,
+                updated_at=ts,
+            )
+        )
+    else:
+        conn.execute(
+            update(glossary_terms)
+            .where(glossary_terms.c.id == tid)
+            .values(
+                source_term=clean_source,
+                aliases_json=json.dumps(clean_aliases, ensure_ascii=False),
+                aliases_text=aliases_text,
+                target_term=final_target,
+                category=category.strip() or str(existing["category"]),
+                usage_notes=final_notes,
+                case_sensitive=1 if case_sensitive else 0,
+                locked=1 if locked else 0,
+                scope_id=scope_id,
+                updated_at=ts,
+            )
+        )
+    return tid
+
+
 def put_term(
     conn: Connection,
     *,
@@ -52,88 +149,68 @@ def put_term(
     force_locked: bool = False,
 ) -> GlossaryTerm:
     """Create or update a glossary term, protecting locked entries unless force_locked=True."""
-    clean_source = source_term.strip()
-    if not clean_source:
-        raise ValidationError("source_term must be non-empty")
-    now = utc_now()
-
     with transaction(conn):
-        scope_id = resolve_scope_id(conn, scope)
-        if term_id:
-            tid = str(term_id).strip()
-            existing = conn.execute(
-                select(glossary_terms).where(glossary_terms.c.id == tid)
-            ).mappings().fetchone()
-        else:
-            scope_cond = (
-                glossary_terms.c.scope_id.is_(None)
-                if scope_id is None
-                else glossary_terms.c.scope_id == scope_id
-            )
-            existing = conn.execute(
-                select(glossary_terms).where(
-                    glossary_terms.c.source_term == clean_source, scope_cond
-                )
-            ).mappings().fetchone()
-            tid = str(existing["id"]) if existing is not None else f"trm_{uuid.uuid4().hex[:12]}"
-
-        if existing is not None and bool(existing["locked"]) and not force_locked:
-            raise PermissionDeniedError(
-                f"Glossary term {clean_source!r} ({tid}) is locked; cannot modify without lock privileges"
-            )
-
-        clean_aliases = [str(a).strip() for a in (aliases or []) if str(a).strip()]
-        if existing is not None and aliases is None:
-            clean_aliases = json.loads(str(existing["aliases_json"]))
-        aliases_text = " | ".join(clean_aliases)
-
-        final_target = (
-            target_term.strip()
-            if target_term or existing is None
-            else str(existing["target_term"])
+        tid = _put_term_tx(
+            conn,
+            source_term=source_term,
+            target_term=target_term,
+            aliases=aliases,
+            category=category,
+            usage_notes=usage_notes,
+            case_sensitive=case_sensitive,
+            locked=locked,
+            scope=scope,
+            term_id=term_id,
+            force_locked=force_locked,
         )
-        final_notes = (
-            usage_notes
-            if usage_notes or existing is None
-            else str(existing["usage_notes"])
-        )
-
-        if existing is None:
-            conn.execute(
-                insert(glossary_terms).values(
-                    id=tid,
-                    source_term=clean_source,
-                    aliases_json=json.dumps(clean_aliases, ensure_ascii=False),
-                    aliases_text=aliases_text,
-                    target_term=final_target,
-                    category=category.strip() or "general",
-                    usage_notes=final_notes,
-                    case_sensitive=1 if case_sensitive else 0,
-                    locked=1 if locked else 0,
-                    scope_id=scope_id,
-                    created_at=now,
-                    updated_at=now,
-                )
-            )
-        else:
-            conn.execute(
-                update(glossary_terms)
-                .where(glossary_terms.c.id == tid)
-                .values(
-                    source_term=clean_source,
-                    aliases_json=json.dumps(clean_aliases, ensure_ascii=False),
-                    aliases_text=aliases_text,
-                    target_term=final_target,
-                    category=category.strip() or str(existing["category"]),
-                    usage_notes=final_notes,
-                    case_sensitive=1 if case_sensitive else 0,
-                    locked=1 if locked else 0,
-                    scope_id=scope_id,
-                    updated_at=now,
-                )
-            )
-
     return get_term(conn, tid)
+
+
+def put_terms_batch(
+    conn: Connection,
+    terms: list[dict[str, Any]],
+    *,
+    force_locked: bool = False,
+) -> list[GlossaryTerm]:
+    """Atomically create or update multiple glossary terms inside a single transaction."""
+    if not isinstance(terms, list):
+        raise ValidationError("terms must be a list of glossary term objects")
+    if not terms:
+        return []
+
+    now = utc_now()
+    touched_ids: list[str] = []
+    with transaction(conn):
+        for idx, item in enumerate(terms):
+            if not isinstance(item, dict):
+                raise ValidationError(f"Batch term item {idx} must be an object")
+            source_term = item.get("source_term")
+            if source_term is None:
+                raise ValidationError(f"Batch term item {idx} requires 'source_term'")
+            tid = _put_term_tx(
+                conn,
+                source_term=str(source_term),
+                target_term=str(item.get("target_term") or ""),
+                aliases=item.get("aliases"),
+                category=str(item.get("category") or "general"),
+                usage_notes=str(item.get("usage_notes") or ""),
+                case_sensitive=bool(item.get("case_sensitive", False)),
+                locked=bool(item.get("locked", False)),
+                scope=item.get("scope"),
+                term_id=item.get("term_id"),
+                force_locked=force_locked,
+                now=now,
+            )
+            if tid not in touched_ids:
+                touched_ids.append(tid)
+
+    rows = (
+        conn.execute(select(glossary_terms).where(glossary_terms.c.id.in_(touched_ids)))
+        .mappings()
+        .fetchall()
+    )
+    by_id = {row["id"]: row_to_term(row) for row in rows}
+    return [by_id[tid] for tid in touched_ids if tid in by_id]
 
 
 def get_term(

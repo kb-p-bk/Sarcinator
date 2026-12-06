@@ -40,6 +40,7 @@ TOOL_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "entity.state_add": ("entities:write",),
     "entity.state_list": ("entities:read",),
     "term.put": ("glossary:write",),
+    "term.put_batch": ("glossary:write",),
     "term.get": ("glossary:read",),
     "term.list": ("glossary:read",),
     "term.lock": ("glossary:lock",),
