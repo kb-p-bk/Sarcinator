@@ -1,5 +1,6 @@
 # Local documentation & planning
 .docs/
+.dev/
 
 # Python
 __pycache__/
