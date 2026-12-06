@@ -5,11 +5,22 @@ from __future__ import annotations
 from sarcinator.models import Entity, EntityState, GlossaryTerm, Scope, Summary, Unit
 
 
+def _collect_flag_note_lines(u: Unit) -> list[str]:
+    out: list[str] = []
+    for k, v in sorted(u.flags.items()):
+        note_text = v.note.strip()
+        if note_text:
+            collapsed = " ".join(line.strip() for line in note_text.splitlines() if line.strip())
+            out.append(f"- **{k}:** {collapsed}")
+    return out
+
+
 def render_scope_target_md(
     scope: Scope,
     units: list[Unit],
     *,
     include_notes: bool = False,
+    include_flag_notes: bool = False,
     unit_label_attr: str = "",
 ) -> str:
     """Render target-language reading Markdown for a scope, optionally including labels and notes."""
@@ -23,15 +34,26 @@ def render_scope_target_md(
                 lines.append(f"### [{label}]")
                 lines.append("")
         lines.append(body)
+        note_lines: list[str] = []
         if include_notes and u.notes.strip():
+            note_lines.extend(u.notes.strip().splitlines())
+        if include_flag_notes:
+            flag_lines = _collect_flag_note_lines(u)
+            if flag_lines:
+                if note_lines:
+                    note_lines.append("")
+                note_lines.extend(flag_lines)
+        if note_lines:
             lines.append("")
-            for note_line in u.notes.strip().splitlines():
+            for note_line in note_lines:
                 lines.append(f"> {note_line}" if note_line.strip() else ">")
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
 
-def render_scope_bilingual_md(scope: Scope, units: list[Unit]) -> str:
+def render_scope_bilingual_md(
+    scope: Scope, units: list[Unit], *, include_flag_notes: bool = False
+) -> str:
     """Render aligned bilingual Markdown including status, flags, attributes, and notes."""
     heading = scope.title or scope.slug
     lines: list[str] = [f"# {heading} (`{scope.slug}`)", ""]
@@ -72,6 +94,13 @@ def render_scope_bilingual_md(scope: Scope, units: list[Unit]) -> str:
             else:
                 lines.append(f"**Notes:** {note_body}")
             lines.append("")
+        if include_flag_notes:
+            flag_lines = _collect_flag_note_lines(u)
+            if flag_lines:
+                lines.append("**Flag Notes:**")
+                lines.append("")
+                lines.extend(flag_lines)
+                lines.append("")
         lines.append("---")
         lines.append("")
 

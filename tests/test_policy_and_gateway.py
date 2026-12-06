@@ -350,4 +350,12 @@ def test_batch_put_compact_pagination_and_nonterminal_resume(tmp_path: Path, mon
     assert proj_win["center"]["id"] == "brutus.u0002"
     assert "source_text" not in proj_win["center"]
 
+    # Empty batch calls raise ValidationError rather than silently no-oping
+    from sarcinator.errors import ValidationError
+
+    with pytest.raises(ValidationError):
+        tr.unit_put_batch([])
+    with pytest.raises(ValidationError):
+        tr.term_put_batch([])
+
 

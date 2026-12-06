@@ -39,7 +39,7 @@ See [cli_and_tools.md](./references/cli_and_tools.md) for the complete tool and 
    - Multi-unit batch (notes pass, bulk edits): `unit_put_batch(updates=[...])` executes all updates in one transaction and triggers a single `on_write` export.
    - Set `set_flags=["translated"]` once translated.
    - Add attention flags such as `needs_revisit`, `uncertain_term`, `honorific_check`, `style_polish`, `continuity_check`, `source_typo`, or custom flags (with optional `{"flag_name": {"note": "..."}}`) whenever something needs a second pass.
-   - For large lists (e.g. a 70-unit notes pass), pass `compact=True`, optional `fields=[...]` (e.g. `["id", "seq", "target_text", "attributes"]`), and paginate in small batches (`limit=20, offset=0, 20, 40, ...`) using `has_more` / `total_matching` so tool responses stay inline.
+   - For large lists (e.g. a 70-unit notes pass), pass `compact=True` (which also minifies JSON output), optional `fields=[...]` (e.g. `["id", "seq", "target_text", "attributes"]`), and paginate in small batches (`limit=20` or `limit=10`, with `offset=0, 20, 40, ...`) using `has_more` / `total_matching` so tool responses stay inline.
 
 ### 3. Editorial Review & Locking (`editor` or `admin`)
 - Query flagged items: `unit_list(flag="needs_revisit")` or `unit_list(status="draft")`.

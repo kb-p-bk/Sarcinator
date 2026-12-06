@@ -4,10 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import wraps
+import inspect
+import json
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.utilities.func_metadata import func_metadata
+from mcp.types import CallToolResult, TextContent
 
 from sarcinator.config import ProjectContext
 from sarcinator.errors import SarcinatorError
@@ -15,13 +19,33 @@ from sarcinator.gateway import WorkbenchGateway
 from sarcinator.tool_registry import build_gateway_tools
 
 
-def _mcp_tool_wrapper(fn: Callable[..., Any]) -> Callable[..., Any]:
+def _mcp_tool_wrapper(
+    fn: Callable[..., Any],
+    *,
+    default_compact: bool = False,
+    has_output_schema: bool = False,
+    wrap_output: bool = False,
+) -> Callable[..., Any]:
     @wraps(fn)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         try:
-            return fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
         except (SarcinatorError, ValueError) as exc:
             raise ToolError(f"{type(exc).__name__}: {exc}") from exc
+
+        is_compact = bool(kwargs["compact"]) if "compact" in kwargs else default_compact
+        if is_compact and result is not None:
+            compact_text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+            structured = (
+                ({"result": result} if wrap_output else result)
+                if has_output_schema
+                else None
+            )
+            return CallToolResult(
+                content=[TextContent(type="text", text=compact_text)],
+                structured_content=structured,
+            )
+        return result
 
     return wrapped
 
@@ -48,8 +72,16 @@ def create_mcp_server(
     )
 
     for tool in build_gateway_tools(gw):
+        compact_param = inspect.signature(tool.fn).parameters.get("compact")
+        default_compact = bool(compact_param is not None and compact_param.default is True)
+        fn_meta = func_metadata(tool.fn)
         server.add_tool(
-            _mcp_tool_wrapper(tool.fn),
+            _mcp_tool_wrapper(
+                tool.fn,
+                default_compact=default_compact,
+                has_output_schema=fn_meta.output_schema is not None,
+                wrap_output=fn_meta.wrap_output,
+            ),
             name=tool.name,
             description=tool.description,
         )

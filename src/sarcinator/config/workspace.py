@@ -97,6 +97,8 @@ def init_project(
     extra_attrs: list[AttrDefinition] | None = None,
     export_mode: str = "on_write",
     include_notes_in_target: bool = False,
+    include_flag_notes_in_target: bool = False,
+    include_flag_notes_in_bilingual: bool = False,
     target_unit_label_attr: str = "",
     overwrite: bool = False,
 ) -> ProjectContext:
@@ -128,6 +130,8 @@ def init_project(
         export=ExportConfig(
             mode=export_mode,
             include_notes_in_target=include_notes_in_target,
+            include_flag_notes_in_target=include_flag_notes_in_target,
+            include_flag_notes_in_bilingual=include_flag_notes_in_bilingual,
             target_unit_label_attr=target_unit_label_attr.strip(),
         ),
         roles={k: list(v) for k, v in DEFAULT_ROLES.items()},

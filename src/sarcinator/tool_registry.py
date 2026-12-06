@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any
 
 from mcp.server.mcpserver.tools import Tool as MCPToolDef
+from pydantic import Field
 
 from sarcinator.gateway import WorkbenchGateway
 from sarcinator.services.units import _UNSET
@@ -203,7 +204,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         )
 
     def unit_put_batch(
-        updates: list[dict[str, Any]],
+        updates: Annotated[list[dict[str, Any]], Field(min_length=1)],
         compact: bool = True,
     ) -> dict[str, Any]:
         return gw.unit_put_batch(updates, compact=compact)
@@ -367,7 +368,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         )
 
     def term_put_batch(
-        terms: list[dict[str, Any]],
+        terms: Annotated[list[dict[str, Any]], Field(min_length=1)],
         compact: bool = True,
     ) -> dict[str, Any]:
         return gw.term_put_batch(terms, compact=compact)

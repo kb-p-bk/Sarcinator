@@ -251,6 +251,7 @@ def test_mcp_server_role_filtered_tools_and_execution(tmp_path: Path) -> None:
             "term_scan", {"text": "勇者と魔王", "compact": True}
         )
         assert not scan_compact_res.is_error
+        assert "\n" not in scan_compact_res.content[0].text
         scan_compact_payload = json.loads(scan_compact_res.content[0].text)
         assert "aliases" not in scan_compact_payload["terms"][0]
 
@@ -265,8 +266,15 @@ def test_mcp_server_role_filtered_tools_and_execution(tmp_path: Path) -> None:
             },
         )
         assert not win_proj_res.is_error
+        assert "\n" not in win_proj_res.content[0].text
         win_proj_payload = json.loads(win_proj_res.content[0].text)
         assert list(win_proj_payload["center"].keys()) == ["id", "flags"]
+
+        # Empty batch calls fail schema/validation check
+        with pytest.raises(ToolError):
+            await admin_srv.call_tool("unit_put_batch", {"updates": []})
+        with pytest.raises(ToolError):
+            await admin_srv.call_tool("term_put_batch", {"terms": []})
 
         # Translator MCP server hides term_lock & unit_revert, and blocks writing to locked unit
         ed_srv = create_mcp_server(ctx, role="editor")
@@ -441,6 +449,8 @@ def test_cli_batch_compact_paginated_and_resume(tmp_path: Path, capsys: object) 
         )
         == 0
     )
-    win_cli = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    win_raw = capsys.readouterr().out  # type: ignore[attr-defined]
+    assert "\n" not in win_raw.strip()
+    win_cli = json.loads(win_raw)
     assert list(win_cli["center"].keys()) == ["id", "flags"]
 

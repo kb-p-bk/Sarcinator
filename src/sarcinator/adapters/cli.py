@@ -90,12 +90,17 @@ def _open_gateway(args: argparse.Namespace) -> WorkbenchGateway:
     return WorkbenchGateway(ctx, role=role, agent_id=agent)
 
 
-def _emit(data: Any, *, as_json: bool) -> None:
+def _emit(data: Any, *, as_json: bool, minify: bool = False) -> None:
     if as_json:
-        print(json.dumps(data, ensure_ascii=False, indent=2))
+        if minify:
+            print(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+        else:
+            print(json.dumps(data, ensure_ascii=False, indent=2))
         return
     if isinstance(data, str):
         print(data)
+    elif minify:
+        print(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
     else:
         print(json.dumps(data, ensure_ascii=False, indent=2))
 
@@ -120,6 +125,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--name", default="", help="Project display name")
     p_init.add_argument("--export-mode", choices=["on_write", "manual"], default="on_write")
     p_init.add_argument("--include-notes-in-target", action="store_true", help="Render unit notes in target Markdown exports")
+    p_init.add_argument("--include-flag-notes-in-target", action="store_true", help="Render non-empty unit flag notes in target Markdown exports")
+    p_init.add_argument("--include-flag-notes-in-bilingual", action="store_true", help="Render non-empty unit flag notes in bilingual Markdown exports")
     p_init.add_argument("--target-label-attr", default="", help="Optional unit attribute name rendered as heading in target exports")
     p_init.add_argument("--flag", action="append", help="Custom flag spec 'name[:description]'")
     p_init.add_argument("--attr", action="append", help="Custom attr spec 'name[:type[:default]]'")
@@ -477,6 +484,8 @@ def _dispatch(args: argparse.Namespace) -> Any:
             extra_attrs=extra_attrs,
             export_mode=args.export_mode,
             include_notes_in_target=args.include_notes_in_target,
+            include_flag_notes_in_target=args.include_flag_notes_in_target,
+            include_flag_notes_in_bilingual=args.include_flag_notes_in_bilingual,
             target_unit_label_attr=args.target_label_attr,
             overwrite=args.overwrite,
         )
@@ -894,7 +903,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = _dispatch(args)
         if result is not None:
-            _emit(result, as_json=args.json)
+            _emit(result, as_json=args.json, minify=bool(getattr(args, "compact", False)))
         return 0
     except (SarcinatorError, ValueError, json.JSONDecodeError) as exc:
         err_payload = {"error": type(exc).__name__, "message": str(exc)}

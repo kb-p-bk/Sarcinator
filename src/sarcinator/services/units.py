@@ -618,10 +618,8 @@ def put_units_batch(
     force_locked: bool = False,
 ) -> list[Unit]:
     """Atomically apply multiple unit updates inside a single database transaction."""
-    if not isinstance(updates, list):
-        raise ValidationError("updates must be a list of unit update objects")
-    if not updates:
-        return []
+    if not isinstance(updates, list) or not updates:
+        raise ValidationError("updates must be a non-empty list of unit update objects")
 
     now = utc_now()
     touched_ids: list[str] = []

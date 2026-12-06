@@ -65,6 +65,7 @@ class ExportProjector:
                         scope,
                         units,
                         include_notes=self.ctx.config.export.include_notes_in_target,
+                        include_flag_notes=self.ctx.config.export.include_flag_notes_in_target,
                         unit_label_attr=self.ctx.config.export.target_unit_label_attr,
                     ),
                 )
@@ -73,7 +74,11 @@ class ExportProjector:
             written.append(
                 _write_text(
                     self.output_dir / "bilingual" / f"{fname}.md",
-                    render_scope_bilingual_md(scope, units),
+                    render_scope_bilingual_md(
+                        scope,
+                        units,
+                        include_flag_notes=self.ctx.config.export.include_flag_notes_in_bilingual,
+                    ),
                 )
             )
         if "json" in self.formats:

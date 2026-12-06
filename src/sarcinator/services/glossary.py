@@ -173,10 +173,8 @@ def put_terms_batch(
     force_locked: bool = False,
 ) -> list[GlossaryTerm]:
     """Atomically create or update multiple glossary terms inside a single transaction."""
-    if not isinstance(terms, list):
-        raise ValidationError("terms must be a list of glossary term objects")
-    if not terms:
-        return []
+    if not isinstance(terms, list) or not terms:
+        raise ValidationError("terms must be a non-empty list of glossary term objects")
 
     now = utc_now()
     touched_ids: list[str] = []

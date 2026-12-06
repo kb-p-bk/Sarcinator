@@ -287,3 +287,52 @@ def test_export_target_notes_and_section_labels(tmp_path: Path) -> None:
     bilingual_md2 = (tmp_path / "exports" / "bilingual" / "brutus.md").read_text(encoding="utf-8")
     assert "**Notes:**\n\n- **Cilicia / Rhodes (50 BCE):** Note one.\n- Second bullet." in bilingual_md2
 
+
+def test_export_flag_notes_in_target_and_bilingual(tmp_path: Path) -> None:
+    ctx = init_project(
+        tmp_path,
+        source_lang="la",
+        target_lang="en",
+        include_notes_in_target=True,
+        include_flag_notes_in_target=True,
+        include_flag_notes_in_bilingual=True,
+    )
+    proj = ExportProjector(ctx)
+    with ctx.connect() as conn:
+        import_bundle(
+            conn,
+            {
+                "scope": {"slug": "brutus", "title": "Cicero: Brutus"},
+                "units": [
+                    {
+                        "source_text": "[17] a ddidisset.",
+                        "target_text": "Had added.",
+                        "notes": "Historical context.",
+                        "flags": {"source_typo": {"note": "a ddidisset -> addidisset"}},
+                    },
+                    {
+                        "source_text": "[18] Other text.",
+                        "target_text": "Other translation.",
+                        "flags": {"textual_crux": {"note": "Corrupt MS reading"}},
+                    },
+                ],
+            },
+        )
+        proj.export_scope(conn, "brutus")
+
+    target_md = (tmp_path / "exports" / "target" / "brutus.md").read_text(encoding="utf-8")
+    assert "> Historical context.\n>\n> - **source_typo:** a ddidisset -> addidisset" in target_md
+    assert "Other translation.\n\n> - **textual_crux:** Corrupt MS reading" in target_md
+
+    bilingual_md = (tmp_path / "exports" / "bilingual" / "brutus.md").read_text(encoding="utf-8")
+    assert "**Flag Notes:**\n\n- **source_typo:** a ddidisset -> addidisset" in bilingual_md
+    assert "**Flag Notes:**\n\n- **textual_crux:** Corrupt MS reading" in bilingual_md
+
+    # Persists through sarcinator.toml reload
+    from sarcinator.config import ProjectContext
+
+    reloaded = ProjectContext.open(tmp_path)
+    assert reloaded.config.export.include_flag_notes_in_target is True
+    assert reloaded.config.export.include_flag_notes_in_bilingual is True
+
+
