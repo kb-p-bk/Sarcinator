@@ -1,7 +1,8 @@
-"""Optional API-key tool-calling runner over Sarcinator's role-scoped gateway."""
+"""Optional API-key tool-calling runner backed by LiteLLM or OpenAI-compatible HTTP."""
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import urllib.error
@@ -99,8 +100,135 @@ def _parse_args_json(raw: Any) -> dict[str, Any]:
     raise ValidationError(f"Tool arguments must be a JSON object, got {raw!r}")
 
 
+def _to_wire_messages(
+    messages: list[dict[str, Any]],
+    system_prompt: str,
+) -> list[dict[str, Any]]:
+    wire: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    for msg in messages:
+        role = msg["role"]
+        if role == "assistant":
+            entry: dict[str, Any] = {
+                "role": "assistant",
+                "content": msg.get("content") or None,
+            }
+            if msg.get("tool_calls"):
+                entry["tool_calls"] = [
+                    {
+                        "id": tc["id"],
+                        "type": "function",
+                        "function": {
+                            "name": tc["name"],
+                            "arguments": json.dumps(tc.get("arguments", {}), ensure_ascii=False),
+                        },
+                    }
+                    for tc in msg["tool_calls"]
+                ]
+            wire.append(entry)
+        elif role == "tool":
+            wire.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": msg["tool_call_id"],
+                    "content": msg["content"],
+                }
+            )
+        else:
+            wire.append({"role": role, "content": msg.get("content", "")})
+    return wire
+
+
+def _to_wire_tools(tools: list[RegisteredTool]) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": t.name,
+                "description": t.description,
+                "parameters": t.parameters,
+            },
+        }
+        for t in tools
+    ]
+
+
+def _parse_chat_completion_dict(raw: dict[str, Any]) -> LLMResponse:
+    choices = raw.get("choices") or []
+    if not choices:
+        raise SarcinatorError(f"LLM API returned no choices: {raw}")
+    first = choices[0]
+    message = first.get("message") or {}
+    parsed_calls: list[ToolCall] = []
+    for idx, tc in enumerate(message.get("tool_calls") or []):
+        fn_obj = tc.get("function") or {}
+        parsed_calls.append(
+            ToolCall(
+                id=str(tc.get("id") or f"call_{idx}"),
+                name=str(fn_obj.get("name", "")),
+                arguments=_parse_args_json(fn_obj.get("arguments", {})),
+            )
+        )
+    return LLMResponse(
+        content=str(message.get("content") or ""),
+        tool_calls=parsed_calls,
+        usage=dict(raw.get("usage") or {}),
+        raw=raw,
+    )
+
+
+class LiteLLMClient:
+    """Provider-agnostic LLM client backed by the optional `litellm` extra."""
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        temperature: float = 0.2,
+        timeout: float = 120.0,
+    ) -> None:
+        self.model = model
+        self.api_key = api_key
+        self.base_url = base_url
+        self.temperature = temperature
+        self.timeout = timeout
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[RegisteredTool],
+        system_prompt: str,
+    ) -> LLMResponse:
+        try:
+            import litellm
+        except ImportError as exc:
+            raise SarcinatorError(
+                "litellm is required for provider 'litellm' "
+                "(install with: uv sync --extra llm  or  pip install 'sarcinator[llm]'). "
+                "Alternatively pass --provider openai-compat for zero-dependency OpenAI-compatible endpoints."
+            ) from exc
+
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "messages": _to_wire_messages(messages, system_prompt),
+            "temperature": self.temperature,
+            "timeout": self.timeout,
+        }
+        if tools:
+            kwargs["tools"] = _to_wire_tools(tools)
+        if self.api_key:
+            kwargs["api_key"] = self.api_key
+        if self.base_url:
+            kwargs["api_base"] = self.base_url
+
+        resp = litellm.completion(**kwargs)
+        raw = resp.model_dump() if hasattr(resp, "model_dump") else dict(resp)
+        return _parse_chat_completion_dict(raw)
+
+
 class OpenAICompatibleClient:
-    """Client for OpenAI Chat Completions and compatible APIs (OpenRouter, Ollama, Gemini, vLLM)."""
+    """Zero-dependency HTTP client for OpenAI Chat Completions and compatible endpoints."""
 
     def __init__(
         self,
@@ -123,55 +251,13 @@ class OpenAICompatibleClient:
         tools: list[RegisteredTool],
         system_prompt: str,
     ) -> LLMResponse:
-        wire_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-        for msg in messages:
-            role = msg["role"]
-            if role == "assistant":
-                entry: dict[str, Any] = {
-                    "role": "assistant",
-                    "content": msg.get("content") or None,
-                }
-                if msg.get("tool_calls"):
-                    entry["tool_calls"] = [
-                        {
-                            "id": tc["id"],
-                            "type": "function",
-                            "function": {
-                                "name": tc["name"],
-                                "arguments": json.dumps(tc.get("arguments", {}), ensure_ascii=False),
-                            },
-                        }
-                        for tc in msg["tool_calls"]
-                    ]
-                wire_messages.append(entry)
-            elif role == "tool":
-                wire_messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": msg["tool_call_id"],
-                        "content": msg["content"],
-                    }
-                )
-            else:
-                wire_messages.append({"role": role, "content": msg.get("content", "")})
-
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": wire_messages,
+            "messages": _to_wire_messages(messages, system_prompt),
             "temperature": self.temperature,
         }
         if tools:
-            payload["tools"] = [
-                {
-                    "type": "function",
-                    "function": {
-                        "name": t.name,
-                        "description": t.description,
-                        "parameters": t.parameters,
-                    },
-                }
-                for t in tools
-            ]
+            payload["tools"] = _to_wire_tools(tools)
 
         headers: dict[str, str] = {}
         if self.api_key:
@@ -183,256 +269,15 @@ class OpenAICompatibleClient:
             headers,
             timeout=self.timeout,
         )
-        choices = raw.get("choices") or []
-        if not choices:
-            raise SarcinatorError(f"LLM API returned no choices: {raw}")
-        message = choices[0].get("message", {})
-        parsed_calls: list[ToolCall] = []
-        for idx, tc in enumerate(message.get("tool_calls") or []):
-            fn_obj = tc.get("function") or {}
-            parsed_calls.append(
-                ToolCall(
-                    id=str(tc.get("id") or f"call_{idx}"),
-                    name=str(fn_obj.get("name", "")),
-                    arguments=_parse_args_json(fn_obj.get("arguments", {})),
-                )
-            )
-        return LLMResponse(
-            content=str(message.get("content") or ""),
-            tool_calls=parsed_calls,
-            usage=dict(raw.get("usage") or {}),
-            raw=raw,
-        )
+        return _parse_chat_completion_dict(raw)
 
 
-class AnthropicClient:
-    """Client for the Anthropic Messages API (`/v1/messages`)."""
-
-    def __init__(
-        self,
-        *,
-        model: str,
-        api_key: str,
-        base_url: str = "https://api.anthropic.com",
-        max_tokens: int = 4096,
-        temperature: float = 0.2,
-        timeout: float = 120.0,
-    ) -> None:
-        self.model = model
-        self.api_key = api_key
-        self.base_url = base_url.rstrip("/")
-        self.max_tokens = max_tokens
-        self.temperature = temperature
-        self.timeout = timeout
-
-    def complete(
-        self,
-        messages: list[dict[str, Any]],
-        tools: list[RegisteredTool],
-        system_prompt: str,
-    ) -> LLMResponse:
-        wire_messages: list[dict[str, Any]] = []
-        pending_tool_results: list[dict[str, Any]] = []
-
-        def _flush_tool_results() -> None:
-            if pending_tool_results:
-                wire_messages.append({"role": "user", "content": list(pending_tool_results)})
-                pending_tool_results.clear()
-
-        for msg in messages:
-            role = msg["role"]
-            if role == "tool":
-                pending_tool_results.append(
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": msg["tool_call_id"],
-                        "content": msg["content"],
-                    }
-                )
-                continue
-            _flush_tool_results()
-            if role == "assistant":
-                blocks: list[dict[str, Any]] = []
-                if msg.get("content"):
-                    blocks.append({"type": "text", "text": msg["content"]})
-                for tc in msg.get("tool_calls") or []:
-                    blocks.append(
-                        {
-                            "type": "tool_use",
-                            "id": tc["id"],
-                            "name": tc["name"],
-                            "input": tc.get("arguments", {}),
-                        }
-                    )
-                wire_messages.append({"role": "assistant", "content": blocks})
-            else:
-                wire_messages.append({"role": "user", "content": msg.get("content", "")})
-        _flush_tool_results()
-
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "system": system_prompt,
-            "messages": wire_messages,
-            "max_tokens": self.max_tokens,
-            "temperature": self.temperature,
-        }
-        if tools:
-            payload["tools"] = [
-                {
-                    "name": t.name,
-                    "description": t.description,
-                    "input_schema": t.parameters,
-                }
-                for t in tools
-            ]
-
-        raw = _post_json(
-            f"{self.base_url}/v1/messages",
-            payload,
-            {
-                "x-api-key": self.api_key,
-                "anthropic-version": "2023-06-01",
-            },
-            timeout=self.timeout,
-        )
-        text_parts: list[str] = []
-        parsed_calls: list[ToolCall] = []
-        for block in raw.get("content") or []:
-            btype = block.get("type")
-            if btype == "text":
-                text_parts.append(str(block.get("text", "")))
-            elif btype == "tool_use":
-                parsed_calls.append(
-                    ToolCall(
-                        id=str(block.get("id", "")),
-                        name=str(block.get("name", "")),
-                        arguments=dict(block.get("input") or {}),
-                    )
-                )
-        return LLMResponse(
-            content="\n".join(p for p in text_parts if p),
-            tool_calls=parsed_calls,
-            usage=dict(raw.get("usage") or {}),
-            raw=raw,
-        )
-
-
-class GeminiClient:
-    """Client for the Gemini Developer REST API (`generateContent`)."""
-
-    def __init__(
-        self,
-        *,
-        model: str,
-        api_key: str,
-        base_url: str = "https://generativelanguage.googleapis.com/v1beta",
-        temperature: float = 0.2,
-        timeout: float = 120.0,
-    ) -> None:
-        self.model = model
-        self.api_key = api_key
-        self.base_url = base_url.rstrip("/")
-        self.temperature = temperature
-        self.timeout = timeout
-
-    def complete(
-        self,
-        messages: list[dict[str, Any]],
-        tools: list[RegisteredTool],
-        system_prompt: str,
-    ) -> LLMResponse:
-        contents: list[dict[str, Any]] = []
-        pending_tool_parts: list[dict[str, Any]] = []
-
-        def _flush_tool_parts() -> None:
-            if pending_tool_parts:
-                contents.append({"role": "user", "parts": list(pending_tool_parts)})
-                pending_tool_parts.clear()
-
-        for msg in messages:
-            role = msg["role"]
-            if role == "tool":
-                pending_tool_parts.append(
-                    {
-                        "functionResponse": {
-                            "name": msg["name"],
-                            "response": {"result": json.loads(msg["content"])},
-                        }
-                    }
-                )
-                continue
-            _flush_tool_parts()
-            if role == "assistant":
-                parts: list[dict[str, Any]] = []
-                if msg.get("content"):
-                    parts.append({"text": msg["content"]})
-                for tc in msg.get("tool_calls") or []:
-                    parts.append(
-                        {
-                            "functionCall": {
-                                "name": tc["name"],
-                                "args": tc.get("arguments", {}),
-                            }
-                        }
-                    )
-                contents.append({"role": "model", "parts": parts})
-            else:
-                contents.append({"role": "user", "parts": [{"text": msg.get("content", "")}]})
-        _flush_tool_parts()
-
-        payload: dict[str, Any] = {
-            "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": contents,
-            "generationConfig": {"temperature": self.temperature},
-        }
-        if tools:
-            payload["tools"] = [
-                {
-                    "functionDeclarations": [
-                        {
-                            "name": t.name,
-                            "description": t.description,
-                            "parametersJsonSchema": t.parameters,
-                        }
-                        for t in tools
-                    ]
-                }
-            ]
-
-        raw = _post_json(
-            f"{self.base_url}/models/{self.model}:generateContent",
-            payload,
-            {"x-goog-api-key": self.api_key},
-            timeout=self.timeout,
-        )
-        candidates = raw.get("candidates") or []
-        if not candidates:
-            raise SarcinatorError(f"Gemini API returned no candidates: {raw}")
-        parts = candidates[0].get("content", {}).get("parts") or []
-        text_parts: list[str] = []
-        parsed_calls: list[ToolCall] = []
-        for idx, part in enumerate(parts):
-            if "text" in part:
-                text_parts.append(str(part["text"]))
-            elif "functionCall" in part:
-                fc = part["functionCall"]
-                parsed_calls.append(
-                    ToolCall(
-                        id=f"gemini_call_{idx}",
-                        name=str(fc.get("name", "")),
-                        arguments=dict(fc.get("args") or {}),
-                    )
-                )
-        return LLMResponse(
-            content="\n".join(p for p in text_parts if p),
-            tool_calls=parsed_calls,
-            usage=dict(raw.get("usageMetadata") or {}),
-            raw=raw,
-        )
+def _litellm_available() -> bool:
+    return importlib.util.find_spec("litellm") is not None
 
 
 def create_llm_client(
-    provider: str = "openai",
+    provider: str = "auto",
     *,
     model: str,
     api_key: str | None = None,
@@ -440,52 +285,49 @@ def create_llm_client(
     temperature: float = 0.2,
     timeout: float = 120.0,
 ) -> LLMClient:
-    """Instantiate an LLMClient for `openai` (compatible), `anthropic`, or `gemini`."""
+    """
+    Create an LLMClient.
+
+    - `auto`: Uses `LiteLLMClient` if `litellm` is installed; otherwise falls back to
+      `OpenAICompatibleClient`.
+    - `litellm`: Forces `LiteLLMClient` (requires the optional `sarcinator[llm]` extra).
+    - `openai` / `openai-compat`: Uses zero-dependency `OpenAICompatibleClient`.
+    """
     clean_provider = provider.strip().lower()
-    if clean_provider not in ("openai", "anthropic", "gemini"):
+    if clean_provider not in ("auto", "litellm", "openai", "openai-compat"):
         raise ValidationError(
-            f"Unsupported provider {provider!r}; choose 'openai', 'anthropic', or 'gemini'"
+            f"Unsupported provider {provider!r}; choose 'auto', 'litellm', or 'openai-compat'"
         )
 
-    env_map = {
-        "openai": ("SARCINATOR_API_KEY", "OPENAI_API_KEY"),
-        "anthropic": ("SARCINATOR_API_KEY", "ANTHROPIC_API_KEY"),
-        "gemini": ("SARCINATOR_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"),
-    }
-    resolved_key = api_key or ""
-    if not resolved_key:
-        for env_name in env_map[clean_provider]:
-            val = os.environ.get(env_name, "").strip()
-            if val:
-                resolved_key = val
-                break
+    explicit_or_sarc_key = (api_key or os.environ.get("SARCINATOR_API_KEY", "")).strip() or None
+    use_litellm = clean_provider == "litellm" or (
+        clean_provider == "auto" and _litellm_available()
+    )
 
-    if not resolved_key and not (clean_provider == "openai" and base_url):
-        raise ValidationError(
-            f"Missing API key for provider {clean_provider!r}; pass --api-key or set "
-            f"{' / '.join(env_map[clean_provider])}"
-        )
-
-    if clean_provider == "openai":
-        return OpenAICompatibleClient(
+    if use_litellm:
+        if clean_provider == "litellm" and not _litellm_available():
+            raise SarcinatorError(
+                "litellm is not installed. Install optional extra with: "
+                "uv sync --extra llm  or  pip install 'sarcinator[llm]'"
+            )
+        return LiteLLMClient(
             model=model,
-            api_key=resolved_key,
-            base_url=base_url or "https://api.openai.com/v1",
+            api_key=explicit_or_sarc_key,
+            base_url=base_url,
             temperature=temperature,
             timeout=timeout,
         )
-    if clean_provider == "anthropic":
-        return AnthropicClient(
-            model=model,
-            api_key=resolved_key,
-            base_url=base_url or "https://api.anthropic.com",
-            temperature=temperature,
-            timeout=timeout,
+
+    resolved_key = explicit_or_sarc_key or os.environ.get("OPENAI_API_KEY", "").strip()
+    if not resolved_key and not base_url:
+        raise ValidationError(
+            "Missing API key for OpenAI-compatible client; pass --api-key, set "
+            "SARCINATOR_API_KEY / OPENAI_API_KEY, or install 'sarcinator[llm]' for multi-provider support."
         )
-    return GeminiClient(
+    return OpenAICompatibleClient(
         model=model,
         api_key=resolved_key,
-        base_url=base_url or "https://generativelanguage.googleapis.com/v1beta",
+        base_url=base_url or "https://api.openai.com/v1",
         temperature=temperature,
         timeout=timeout,
     )

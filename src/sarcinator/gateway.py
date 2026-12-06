@@ -31,6 +31,7 @@ from sarcinator.services import (
     import_bundle,
     import_json_file,
     import_jsonl,
+    index_embeddings,
     list_attrs,
     list_entities,
     list_entity_states,
@@ -48,6 +49,7 @@ from sarcinator.services import (
     revert_unit,
     scan_terms,
     search_glossary,
+    search_semantic,
     search_summaries,
     search_units,
     set_unit_attrs,
@@ -696,6 +698,54 @@ class WorkbenchGateway:
         self.policy.require_tool("search.summaries")
         with self._conn() as conn:
             return to_plain(search_summaries(conn, query, scope=scope, kind=kind, limit=limit))
+
+    def search_index(
+        self,
+        provider: Any,
+        *,
+        entity_type: str = "unit",
+        field: str = "source_text",
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        self.policy.require_tool("search.index")
+        if entity_type == "unit" and field in ("target_text", "notes") and not self.policy.can_read_target():
+            raise PermissionDeniedError(
+                f"Role {self.policy.role!r} cannot index target_text or notes"
+            )
+        if entity_type == "glossary":
+            self.policy.require_permission("glossary:read")
+        if entity_type == "summary":
+            self.policy.require_permission("summaries:read")
+        with self._conn() as conn:
+            count = index_embeddings(conn, provider, entity_type=entity_type, field=field, scope=scope)
+        return {"indexed": count, "entity_type": entity_type, "field": field, "model": provider.model_name}
+
+    def search_semantic(
+        self,
+        query: str,
+        *,
+        provider: Any,
+        entity_type: str = "unit",
+        field: str = "source_text",
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        self.policy.require_tool("search.semantic")
+        if entity_type == "glossary":
+            self.policy.require_permission("glossary:read")
+        if entity_type == "summary":
+            self.policy.require_permission("summaries:read")
+        with self._conn() as conn:
+            return to_plain(
+                search_semantic(
+                    conn,
+                    query,
+                    provider=provider,
+                    entity_type=entity_type,
+                    field=field,
+                    limit=limit,
+                    include_target=self.policy.can_read_target(),
+                )
+            )
 
     def export_run(
         self,

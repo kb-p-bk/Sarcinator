@@ -1,4 +1,4 @@
-"""Tests for the optional API-key runner, provider wire adapters, and CLI `run`."""
+"""Tests for the optional LiteLLM/OpenAI-compat runner and embedding providers."""
 
 from __future__ import annotations
 
@@ -11,16 +11,20 @@ import pytest
 from sarcinator.adapters.cli import main as cli_main
 from sarcinator.adapters.runner import (
     AgentRunner,
-    AnthropicClient,
-    GeminiClient,
     LLMResponse,
+    LiteLLMClient,
     OpenAICompatibleClient,
     ToolCall,
     create_llm_client,
 )
 from sarcinator.config import init_project
-from sarcinator.errors import ValidationError
+from sarcinator.errors import PermissionDeniedError, SarcinatorError, ValidationError
 from sarcinator.gateway import WorkbenchGateway
+from sarcinator.services.embeddings import (
+    LiteLLMEmbeddingProvider,
+    OpenAICompatibleEmbeddingProvider,
+    create_embedding_provider,
+)
 from sarcinator.tool_registry import RegisteredTool
 
 
@@ -60,7 +64,6 @@ def test_agent_runner_multi_role_loop_and_guardrails(tmp_path: Path) -> None:
     )
     admin.term_put(source_term="勇者", target_term="Hero")
 
-    # 1. Lookahead pass: sees only lookahead tools; disallowed tool call is cleanly returned as error
     la_client = _ScriptedClient(
         [
             LLMResponse(
@@ -95,15 +98,13 @@ def test_agent_runner_multi_role_loop_and_guardrails(tmp_path: Path) -> None:
     assert la_res.final_text == "Lookahead summary written."
     assert "unit_put" not in la_client.calls[0]["tool_names"]
     assert la_res.tool_calls_made[0]["ok"] is True
-    assert la_res.tool_calls_made[1]["ok"] is False  # unit_put rejected for lookahead
+    assert la_res.tool_calls_made[1]["ok"] is False
 
-    # Verify unit_get tool response stripped target_text for lookahead
     second_turn_msgs = la_client.calls[1]["messages"]
     tool_msg_u1 = json.loads(second_turn_msgs[2]["content"])
     assert tool_msg_u1["target_text"] == ""
     assert (tmp_path / "exports" / "summaries.md").is_file()
 
-    # 2. Translator pass: scans term & writes translation + flags
     tr_client = _ScriptedClient(
         [
             LLMResponse(
@@ -147,98 +148,150 @@ def test_agent_runner_max_steps(tmp_path: Path) -> None:
     assert res.steps == 2
 
 
-def test_provider_wire_formatting_and_client_factory(
+def test_litellm_and_openai_compat_clients(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import litellm
+
     ctx = init_project(tmp_path, source_lang="ja", target_lang="en")
     tools = AgentRunner(ctx, _ScriptedClient([]), role="lookahead").tools
-    sample_msgs = [
-        {"role": "user", "content": "Inspect unit"},
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{"id": "tc_1", "name": "project_info", "arguments": {}}],
-        },
-        {
-            "role": "tool",
-            "tool_call_id": "tc_1",
-            "name": "project_info",
-            "content": '{"ok": true}',
-        },
-    ]
+    sample_msgs = [{"role": "user", "content": "Inspect unit"}]
 
+    litellm_calls: list[dict[str, Any]] = []
+
+    def _fake_completion(**kwargs: Any) -> dict[str, Any]:
+        litellm_calls.append(kwargs)
+        return {
+            "choices": [
+                {
+                    "message": {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "lt_1",
+                                "function": {"name": "project_info", "arguments": "{}"},
+                            }
+                        ],
+                    }
+                }
+            ],
+            "usage": {"total_tokens": 11},
+        }
+
+    monkeypatch.setattr(litellm, "completion", _fake_completion)
+
+    client_lt = create_llm_client("auto", model="anthropic/claude-sonnet-4-5", api_key="sk-test")
+    assert isinstance(client_lt, LiteLLMClient)
+    r_lt = client_lt.complete(sample_msgs, tools, "sys")
+    assert r_lt.tool_calls[0].name == "project_info"
+    assert litellm_calls[0]["model"] == "anthropic/claude-sonnet-4-5"
+    assert litellm_calls[0]["api_key"] == "sk-test"
+
+    # Zero-dep OpenAI-compatible client
     captured: list[dict[str, Any]] = []
 
     def _fake_post(url: str, payload: dict[str, Any], headers: dict[str, str], **_: Any) -> dict[str, Any]:
         captured.append({"url": url, "payload": payload, "headers": headers})
-        if "chat/completions" in url:
-            return {
-                "choices": [
-                    {
-                        "message": {
-                            "content": "",
-                            "tool_calls": [
-                                {
-                                    "id": "oa_1",
-                                    "function": {"name": "project_info", "arguments": "{}"},
-                                }
-                            ],
-                        }
-                    }
-                ],
-                "usage": {"total_tokens": 10},
-            }
-        if "messages" in url:
-            return {
-                "content": [
-                    {"type": "text", "text": "Checking."},
-                    {"type": "tool_use", "id": "an_1", "name": "project_info", "input": {}},
-                ],
-                "usage": {"input_tokens": 5},
-            }
         return {
-            "candidates": [
-                {
-                    "content": {
-                        "parts": [
-                            {"functionCall": {"name": "project_info", "args": {}}},
-                        ]
-                    }
-                }
-            ],
-            "usageMetadata": {"totalTokenCount": 7},
+            "choices": [{"message": {"content": "OK"}}],
+            "usage": {"total_tokens": 5},
         }
 
     monkeypatch.setattr("sarcinator.adapters.runner._post_json", _fake_post)
+    client_oa = create_llm_client("openai-compat", model="gpt-4.1-mini", api_key="k1")
+    assert isinstance(client_oa, OpenAICompatibleClient)
+    assert client_oa.complete(sample_msgs, tools, "sys").content == "OK"
+    assert captured[0]["headers"]["Authorization"] == "Bearer k1"
 
-    oa = OpenAICompatibleClient(model="gpt-4.1-mini", api_key="k1")
-    r_oa = oa.complete(sample_msgs, tools, "sys")
-    assert r_oa.tool_calls[0].name == "project_info"
-    assert captured[-1]["headers"]["Authorization"] == "Bearer k1"
-
-    an = AnthropicClient(model="claude-sonnet-4-5", api_key="k2")
-    r_an = an.complete(sample_msgs, tools, "sys")
-    assert r_an.tool_calls[0].id == "an_1"
-    assert captured[-1]["headers"]["x-api-key"] == "k2"
-
-    gm = GeminiClient(model="gemini-2.5-flash", api_key="k3")
-    r_gm = gm.complete(sample_msgs, tools, "sys")
-    assert r_gm.tool_calls[0].name == "project_info"
-    assert captured[-1]["headers"]["x-goog-api-key"] == "k3"
-
-    # Factory env resolution & local base-url allowance
+    # Simulated absence of litellm triggers clean fallback / actionable error
+    monkeypatch.setattr("sarcinator.adapters.runner._litellm_available", lambda: False)
     monkeypatch.delenv("SARCINATOR_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(SarcinatorError, match="sarcinator\\[llm\\]"):
+        create_llm_client("litellm", model="anthropic/claude-sonnet-4-5")
     with pytest.raises(ValidationError, match="Missing API key"):
-        create_llm_client("openai", model="gpt-4.1-mini")
-
-    local_client = create_llm_client(
-        "openai", model="qwen2.5", base_url="http://localhost:11434/v1"
+        create_llm_client("auto", model="gpt-4.1-mini")
+    local_fb = create_llm_client(
+        "auto", model="qwen2.5", base_url="http://localhost:11434/v1"
     )
-    assert isinstance(local_client, OpenAICompatibleClient)
+    assert isinstance(local_fb, OpenAICompatibleClient)
 
-    monkeypatch.setenv("SARCINATOR_API_KEY", "env-secret")
-    assert isinstance(create_llm_client("gemini", model="gemini-2.5-flash"), GeminiClient)
+
+def test_litellm_embedding_provider_and_cli_semantic_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: object
+) -> None:
+    import litellm
+
+    ctx = init_project(tmp_path, source_lang="ja", target_lang="en")
+    admin = WorkbenchGateway(ctx, role="admin")
+    admin.unit_import(
+        {
+            "scope": {"slug": "ch01"},
+            "units": [
+                {"source_text": "魔法の剣", "target_text": "Magic Sword"},
+                {"source_text": "静かな森", "target_text": "Quiet Forest"},
+            ],
+        }
+    )
+
+    def _fake_embed(**kwargs: Any) -> dict[str, Any]:
+        out = []
+        for txt in kwargs["input"]:
+            if "魔法" in txt or "sword" in txt.lower():
+                out.append({"embedding": [1.0, 0.0]})
+            else:
+                out.append({"embedding": [0.0, 1.0]})
+        return {"data": out}
+
+    monkeypatch.setattr(litellm, "embedding", _fake_embed)
+
+    emb_provider = create_embedding_provider("litellm", model="text-embedding-3-small")
+    assert isinstance(emb_provider, LiteLLMEmbeddingProvider)
+    assert isinstance(
+        create_embedding_provider("openai-compat", model="nomic-embed-text", base_url="http://localhost:11434/v1"),
+        OpenAICompatibleEmbeddingProvider,
+    )
+
+    # Lookahead cannot index target_text
+    la = WorkbenchGateway(ctx, role="lookahead")
+    with pytest.raises(PermissionDeniedError):
+        la.search_index(emb_provider, entity_type="unit", field="target_text")
+
+    assert cli_main(
+        [
+            "--project",
+            str(tmp_path),
+            "--json",
+            "search",
+            "index",
+            "--provider",
+            "litellm",
+            "--model",
+            "text-embedding-3-small",
+        ]
+    ) == 0
+    idx_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert idx_out["indexed"] == 2
+
+    assert cli_main(
+        [
+            "--project",
+            str(tmp_path),
+            "--role",
+            "lookahead",
+            "--json",
+            "search",
+            "semantic",
+            "sword",
+            "--provider",
+            "litellm",
+            "--model",
+            "text-embedding-3-small",
+        ]
+    ) == 0
+    sem_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert sem_out[0]["item"]["id"] == "ch01.u0001"
+    assert sem_out[0]["item"]["target_text"] == ""  # lookahead target isolation preserved
 
 
 def test_cli_run_subcommand(
@@ -262,7 +315,7 @@ def test_cli_run_subcommand(
             "--json",
             "run",
             "--provider",
-            "openai",
+            "openai-compat",
             "--model",
             "gpt-4.1-mini",
             "--api-key",

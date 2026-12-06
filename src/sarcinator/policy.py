@@ -44,6 +44,8 @@ TOOL_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "search.units": ("units:read_source",),
     "search.glossary": ("glossary:read",),
     "search.summaries": ("summaries:read",),
+    "search.index": ("units:read_source",),
+    "search.semantic": ("units:read_source",),
     "export.run": ("export:run",),
 }
 

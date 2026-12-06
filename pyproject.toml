@@ -9,6 +9,11 @@ dependencies = [
     "sqlalchemy>=2.0",
 ]
 
+[project.optional-dependencies]
+llm = [
+    "litellm>=1.60",
+]
+
 [project.scripts]
 sarcinator = "sarcinator.adapters.cli:main"
 

@@ -23,13 +23,19 @@ Sarcinator exposes translation primitives—ordered bilingual units, progress an
 From the repository root:
 
 ```bash
+# Core install (CLI + MCP server)
 uv sync
+
+# With optional LiteLLM extra for multi-provider `sarcinator run` and embeddings
+uv sync --extra llm
 ```
 
 To install the `sarcinator` command globally via `uv`:
 
 ```bash
 uv tool install .
+# Or with LiteLLM multi-provider support:
+uv tool install ".[llm]"
 ```
 
 ## Quick Start (CLI)
@@ -172,26 +178,30 @@ For clients that connect over HTTP instead of `stdio`:
 sarcinator --project ./my_novel --role editor mcp --transport streamable-http --host 127.0.0.1 --port 8000
 ```
 
-## Optional API-Key Runner
+## Optional API-Key Runner & Semantic Search
 
-If you prefer running an agent directly with an API key (instead of via Antigravity/Kiro/MCP), use `sarcinator ... run`. It runs a role-scoped tool-calling loop over the exact same capabilities (`openai` supports any OpenAI-compatible endpoint such as OpenRouter or Ollama; `anthropic` and `gemini` are also supported):
+If you prefer running an agent directly with an API key (instead of via Antigravity/Kiro/MCP), use `sarcinator ... run`. By default (`--provider auto`), Sarcinator uses `litellm` when the optional `[llm]` extra is installed (supporting OpenAI, Anthropic, Gemini, OpenRouter, Ollama, Bedrock, etc. via standard LiteLLM model names), and falls back to a zero-dependency OpenAI-compatible HTTP client (`--provider openai-compat`) otherwise:
 
 ```bash
-# Look-ahead pass with OpenAI-compatible API
-export SARCINATOR_API_KEY="sk-..."
-sarcinator --project ./my_novel --role lookahead --json run \
-  --provider openai --model gpt-4.1-mini \
-  --task "Read ch01 units and write a lookahead summary."
-
-# Translator pass with Anthropic or Gemini
+# Multi-provider via LiteLLM (`uv sync --extra llm`)
+export ANTHROPIC_API_KEY="sk-ant-..."
 sarcinator --project ./my_novel --role translator --json run \
-  --provider anthropic --model claude-sonnet-4-5 \
+  --model anthropic/claude-sonnet-4-5 \
   --task "Translate the next 5 untranslated units in ch01 and scan glossary terms first."
 
-# Local Ollama endpoint (no API key needed when --base-url is passed)
+export GEMINI_API_KEY="..."
+sarcinator --project ./my_novel --role lookahead --json run \
+  --model gemini/gemini-2.5-flash \
+  --task "Read ch01 units and write a lookahead summary."
+
+# Zero-dependency OpenAI-compatible or local Ollama endpoint (no `[llm]` extra required)
 sarcinator --project ./my_novel --role translator --json run \
-  --provider openai --base-url http://localhost:11434/v1 --model qwen2.5:14b \
+  --provider openai-compat --base-url http://localhost:11434/v1 --model qwen2.5:14b \
   --task "Translate ch01.u0001 and flag uncertain honorifics with needs_revisit."
+
+# Optional semantic search indexing and querying
+sarcinator --project ./my_novel search index --model text-embedding-3-small --field source_text
+sarcinator --project ./my_novel --json search semantic "ancient magic academy" --model text-embedding-3-small
 ```
 
 ## Built-in Role Presets

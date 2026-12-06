@@ -362,6 +362,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_ss2.add_argument("--kind", default=None)
     p_ss2.add_argument("--limit", type=int, default=25)
 
+    p_si = sub_srch.add_parser("index", help="Index embeddings for semantic search")
+    p_si.add_argument("--provider", choices=["auto", "litellm", "openai-compat"], default="auto")
+    p_si.add_argument("--model", required=True)
+    p_si.add_argument("--entity", dest="entity_type", choices=["unit", "summary", "glossary"], default="unit")
+    p_si.add_argument("--field", default="source_text")
+    p_si.add_argument("--scope", default=None)
+    p_si.add_argument("--api-key", default=None)
+    p_si.add_argument("--base-url", default=None)
+
+    p_ssem = sub_srch.add_parser("semantic", help="Semantic vector search over indexed embeddings")
+    p_ssem.add_argument("query")
+    p_ssem.add_argument("--provider", choices=["auto", "litellm", "openai-compat"], default="auto")
+    p_ssem.add_argument("--model", required=True)
+    p_ssem.add_argument("--entity", dest="entity_type", choices=["unit", "summary", "glossary"], default="unit")
+    p_ssem.add_argument("--field", default="source_text")
+    p_ssem.add_argument("--api-key", default=None)
+    p_ssem.add_argument("--base-url", default=None)
+    p_ssem.add_argument("--limit", type=int, default=10)
+
     # export
     p_exp = sub.add_parser("export", help="Materialize SQLite state to Markdown and JSON")
     p_exp.add_argument("--scope", default=None)
@@ -382,11 +401,11 @@ def build_parser() -> argparse.ArgumentParser:
     task_grp.add_argument("--task-file", default=None, help="Path to a text/markdown task prompt")
     p_run.add_argument(
         "--provider",
-        choices=["openai", "anthropic", "gemini"],
-        default="openai",
-        help="LLM API provider (openai covers OpenAI-compatible endpoints like OpenRouter/Ollama)",
+        choices=["auto", "litellm", "openai", "openai-compat"],
+        default="auto",
+        help="LLM backend ('auto' uses litellm if installed, else zero-dep openai-compat)",
     )
-    p_run.add_argument("--model", required=True, help="Model identifier")
+    p_run.add_argument("--model", required=True, help="Model identifier (e.g. gpt-4.1-mini, anthropic/claude-sonnet-4-5, gemini/gemini-2.5-flash)")
     p_run.add_argument(
         "--api-key",
         default=None,
@@ -730,6 +749,29 @@ def _dispatch(args: argparse.Namespace) -> Any:
         if args.subcommand == "summaries":
             return gw.search_summaries(
                 args.query, scope=args.scope, kind=args.kind, limit=args.limit
+            )
+        if args.subcommand in ("index", "semantic"):
+            from sarcinator.services.embeddings import create_embedding_provider
+
+            provider = create_embedding_provider(
+                args.provider,
+                model=args.model,
+                api_key=args.api_key,
+                base_url=args.base_url,
+            )
+            if args.subcommand == "index":
+                return gw.search_index(
+                    provider,
+                    entity_type=args.entity_type,
+                    field=args.field,
+                    scope=args.scope,
+                )
+            return gw.search_semantic(
+                args.query,
+                provider=provider,
+                entity_type=args.entity_type,
+                field=args.field,
+                limit=args.limit,
             )
 
     if args.command == "export":
