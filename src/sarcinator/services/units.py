@@ -583,11 +583,20 @@ def revert_unit(
     unit_id: str,
     revision_id: int,
     *,
+    mode: str = "undo",
     agent_id: str = "user",
     role: str = "admin",
     force_locked: bool = False,
 ) -> Unit:
-    """Revert a single unit field back to the old_value recorded in revision_id."""
+    """
+    Revert a unit field using a recorded revision.
+
+    - `mode="undo"` (default): undoes `revision_id` by restoring its `old_value`.
+    - `mode="restore"`: restores the state produced by `revision_id` (`new_value`).
+    """
+    if mode not in ("undo", "restore"):
+        raise ValidationError(f"Invalid revert mode={mode!r}; expected 'undo' or 'restore'")
+
     rev = conn.execute(
         select(unit_revisions).where(
             unit_revisions.c.id == int(revision_id),
@@ -598,14 +607,14 @@ def revert_unit(
         raise NotFoundError(f"Revision {revision_id} not found for unit {unit_id!r}")
 
     field = str(rev["field"])
-    old_val = rev["old_value"]
-    reason = f"revert_to_rev_{revision_id}"
+    target_val = rev["old_value"] if mode == "undo" else rev["new_value"]
+    reason = f"{mode}_rev_{revision_id}"
 
     if field == "target_text":
         return put_unit(
             conn,
             unit_id,
-            target_text=old_val or "",
+            target_text=target_val or "",
             reason=reason,
             agent_id=agent_id,
             role=role,
@@ -615,7 +624,7 @@ def revert_unit(
         return put_unit(
             conn,
             unit_id,
-            notes=old_val or "",
+            notes=target_val or "",
             reason=reason,
             agent_id=agent_id,
             role=role,
@@ -625,7 +634,7 @@ def revert_unit(
         return put_unit(
             conn,
             unit_id,
-            status=old_val or "untranslated",
+            status=target_val or "untranslated",
             reason=reason,
             agent_id=agent_id,
             role=role,
@@ -635,7 +644,7 @@ def revert_unit(
         return put_unit(
             conn,
             unit_id,
-            attributes=json.loads(old_val or "{}"),
+            attributes=json.loads(target_val or "{}"),
             merge_attributes=False,
             reason=reason,
             agent_id=agent_id,
@@ -644,7 +653,7 @@ def revert_unit(
         )
     if field.startswith("flag:"):
         flag_name = field.removeprefix("flag:")
-        if old_val is None:
+        if target_val is None:
             return set_unit_flags(
                 conn,
                 [unit_id],
@@ -656,7 +665,7 @@ def revert_unit(
         return set_unit_flags(
             conn,
             [unit_id],
-            set_flags={flag_name: json.loads(old_val)},
+            set_flags={flag_name: json.loads(target_val)},
             reason=reason,
             agent_id=agent_id,
             role=role,

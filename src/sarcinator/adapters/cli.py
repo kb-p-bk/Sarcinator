@@ -246,6 +246,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ur = sub_unit.add_parser("revert")
     p_ur.add_argument("unit_id")
     p_ur.add_argument("revision_id", type=int)
+    p_ur.add_argument("--mode", choices=["undo", "restore"], default="undo")
 
     # summary
     p_sum = sub.add_parser("summary", help="Manage scoped recaps and look-ahead summaries")
@@ -650,7 +651,7 @@ def _dispatch(args: argparse.Namespace) -> Any:
         if args.subcommand == "history":
             return gw.unit_history(args.unit_id, limit=args.limit)
         if args.subcommand == "revert":
-            return gw.unit_revert(args.unit_id, args.revision_id)
+            return gw.unit_revert(args.unit_id, args.revision_id, mode=args.mode)
 
     if args.command == "summary":
         if args.subcommand == "put":

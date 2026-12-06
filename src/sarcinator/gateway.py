@@ -428,13 +428,16 @@ class WorkbenchGateway:
         with self._conn() as conn:
             return to_plain(get_unit_history(conn, unit_id, limit=limit))
 
-    def unit_revert(self, unit_id: str, revision_id: int) -> dict[str, Any]:
+    def unit_revert(
+        self, unit_id: str, revision_id: int, *, mode: str = "undo"
+    ) -> dict[str, Any]:
         self.policy.require_tool("unit.revert")
         with self._conn() as conn:
             unit = revert_unit(
                 conn,
                 unit_id,
                 revision_id,
+                mode=mode,
                 agent_id=self.agent_id,
                 role=self.policy.role,
                 force_locked=self.policy.can_write_final(),

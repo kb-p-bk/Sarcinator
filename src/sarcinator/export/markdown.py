@@ -61,7 +61,16 @@ def render_scope_bilingual_md(scope: Scope, units: list[Unit]) -> str:
         lines.append(u.target_text if u.target_text.strip() else "_(empty)_")
         lines.append("")
         if u.notes.strip():
-            lines.append(f"**Notes:** {u.notes.strip()}")
+            note_body = u.notes.strip()
+            is_block = "\n" in note_body or note_body.lstrip().startswith(
+                ("- ", "* ", "+ ", "> ", "#")
+            )
+            if is_block:
+                lines.append("**Notes:**")
+                lines.append("")
+                lines.append(note_body)
+            else:
+                lines.append(f"**Notes:** {note_body}")
             lines.append("")
         lines.append("---")
         lines.append("")

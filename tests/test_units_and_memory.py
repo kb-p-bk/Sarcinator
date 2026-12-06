@@ -98,8 +98,11 @@ def test_unit_window_queue_flags_and_revisions(tmp_path: Path) -> None:
         assert target_revs[0].old_value == "Second line."
         assert target_revs[0].new_value == "Revised second line."
 
-        reverted = revert_unit(conn, "ch01.u0002", target_revs[0].id)
+        reverted = revert_unit(conn, "ch01.u0002", target_revs[0].id, mode="undo")
         assert reverted.target_text == "Second line."
+
+        restored = revert_unit(conn, "ch01.u0002", target_revs[0].id, mode="restore")
+        assert restored.target_text == "Revised second line."
 
         # Attributes update + lock protection
         set_unit_attrs(conn, "ch01.u0002", {"tone": "tense"})

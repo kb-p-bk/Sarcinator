@@ -204,8 +204,8 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
     def unit_history(unit_id: str, limit: int = 50) -> list[dict[str, Any]]:
         return gw.unit_history(unit_id, limit=limit)
 
-    def unit_revert(unit_id: str, revision_id: int) -> dict[str, Any]:
-        return gw.unit_revert(unit_id, revision_id)
+    def unit_revert(unit_id: str, revision_id: int, mode: str = "undo") -> dict[str, Any]:
+        return gw.unit_revert(unit_id, revision_id, mode=mode)
 
     def summary_put(
         content: str,
@@ -404,21 +404,21 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         ("unit.flag", "unit_flag", "Set or clear flags on one or more units.", unit_flag),
         ("unit.attr", "unit_attr", "Set or update custom attributes on a unit.", unit_attr),
         ("unit.history", "unit_history", "Inspect revision history for a unit.", unit_history),
-        ("unit.revert", "unit_revert", "Revert a unit field to a previous revision.", unit_revert),
+        ("unit.revert", "unit_revert", "Undo a revision (mode='undo', restores old_value from before revision_id) or restore a revision snapshot (mode='restore', restores new_value).", unit_revert),
         ("summary.put", "summary_put", "Create or update a scoped recap, look-ahead note, or style guide.", summary_put),
         ("summary.get", "summary_get", "Fetch a summary by ID.", summary_get),
         ("summary.list", "summary_list", "List summaries filtered by scope or kind.", summary_list),
         ("summary.delete", "summary_delete", "Delete a summary by ID.", summary_delete),
-        ("entity.put", "entity_put", "Create or update a character, location, or world entity card.", entity_put),
+        ("entity.put", "entity_put", "Create or update a character, location, or world entity card (aliases support '*' stem wildcards like 'Brut*' and 're:<pattern>' regexes).", entity_put),
         ("entity.get", "entity_get", "Fetch an entity by ID or canonical name.", entity_get),
         ("entity.list", "entity_list", "List registered entities.", entity_list),
         ("entity.state_add", "entity_state_add", "Record a scope- or range-specific entity state evolution.", entity_state_add),
         ("entity.state_list", "entity_state_list", "List chronological state updates for an entity.", entity_state_list),
-        ("term.put", "term_put", "Create or update a glossary term.", term_put),
+        ("term.put", "term_put", "Create or update a glossary term (aliases support '*' stem wildcards like 'consul*' / 're* public*' and 're:<pattern>' regexes).", term_put),
         ("term.get", "term_get", "Fetch a glossary term by ID or source term.", term_get),
         ("term.list", "term_list", "List glossary terms.", term_list),
         ("term.lock", "term_lock", "Lock or unlock a canonical glossary term.", term_lock),
-        ("term.scan", "term_scan", "Scan raw text or a unit window for matching glossary terms and entities (CJK-safe).", term_scan),
+        ("term.scan", "term_scan", "Scan raw text or a unit window for matching glossary terms and entities (CJK substring, spaced-script word boundaries, and '*' / 're:' inflection patterns).", term_scan),
         ("search.units", "search_units", "Search units across source, target, and notes (CJK + Latin).", search_units),
         ("search.glossary", "search_glossary", "Search glossary terms, aliases, and notes.", search_glossary),
         ("search.summaries", "search_summaries", "Search summaries and look-ahead notes.", search_summaries),

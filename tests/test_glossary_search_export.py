@@ -202,16 +202,29 @@ def test_latin_word_boundaries_stem_wildcards_and_regex(tmp_path: Path) -> None:
             target_term="pontiff",
         )
         put_term(conn, source_term="fīlius", target_term="son")
+        put_entity(
+            conn,
+            canonical_name="M. Brutus",
+            target_name="Marcus Brutus",
+            aliases=["Brut*"],
+        )
+        put_entity(
+            conn,
+            canonical_name="Atticus",
+            target_name="Atticus",
+            aliases=["Attic*"],
+        )
 
         # "res" must NOT match inside praesertim / maiores / mores / oratores;
         # "re* public*" must match inflected "rem publicam" and "rei publicae" and outrank "res".
         passage = (
             "Praesertim cum maiores et oratores mores servent, "
             "consulem et consulibus atque pontificis filius rem publicam "
-            "et rei publicae fīlius defendunt; res est magna."
+            "et rei publicae fīlius apud M. Brutum et Atticum defendunt; res est magna."
         )
         scan = scan_terms(conn, text=passage)
         by_source = {h["term"].source_term: h for h in scan["terms"]}
+        ent_names = {h["entity"].canonical_name for h in scan["entities"]}
 
         assert by_source["res"]["count"] == 1
         assert by_source["res publica"]["count"] == 2
@@ -219,6 +232,7 @@ def test_latin_word_boundaries_stem_wildcards_and_regex(tmp_path: Path) -> None:
         assert by_source["consul"]["count"] == 2
         assert by_source["pontifex"]["count"] == 1
         assert by_source["fīlius"]["count"] == 1
+        assert ent_names == {"M. Brutus", "Atticus"}
 
 
 def test_export_target_notes_and_section_labels(tmp_path: Path) -> None:
@@ -257,4 +271,19 @@ def test_export_target_notes_and_section_labels(tmp_path: Path) -> None:
     assert "### [58]\n\nFirst translated section.\n\n> See Ennius fragment.\n> Keep 'consul' literal." in target_md
     assert "### [59]" not in target_md
     assert "[59] Already prefixed section.\n\n> No duplicate label here." in target_md
+
+    bilingual_md = (tmp_path / "exports" / "bilingual" / "brutus.md").read_text(encoding="utf-8")
+    assert "**Notes:**\n\nSee Ennius fragment.\nKeep 'consul' literal." in bilingual_md
+    assert "**Notes:** No duplicate label here." in bilingual_md
+
+    # Multi-line / bullet-list notes in bilingual export must begin on a new paragraph
+    with ctx.connect() as conn:
+        put_unit(
+            conn,
+            "brutus.u0001",
+            notes="- **Cilicia / Rhodes (50 BCE):** Note one.\n- Second bullet.",
+        )
+        proj.export_scope(conn, "brutus")
+    bilingual_md2 = (tmp_path / "exports" / "bilingual" / "brutus.md").read_text(encoding="utf-8")
+    assert "**Notes:**\n\n- **Cilicia / Rhodes (50 BCE):** Note one.\n- Second bullet." in bilingual_md2
 

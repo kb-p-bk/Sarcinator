@@ -44,9 +44,13 @@ TOOL_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "search.units": ("units:read_source",),
     "search.glossary": ("glossary:read",),
     "search.summaries": ("summaries:read",),
+    "export.run": ("export:run",),
+}
+
+# Optional capabilities (e.g. CLI/Python semantic indexing) not registered as default MCP tools.
+OPTIONAL_TOOL_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "search.index": ("units:read_source",),
     "search.semantic": ("units:read_source",),
-    "export.run": ("export:run",),
 }
 
 
@@ -98,6 +102,8 @@ class RolePolicy:
         """Return True if this role may invoke tool_name."""
         reqs = TOOL_PERMISSIONS.get(tool_name)
         if reqs is None:
+            reqs = OPTIONAL_TOOL_PERMISSIONS.get(tool_name)
+        if reqs is None:
             return False
         if tool_name == "unit.flag":
             return self.has_permission("units:flag:*") or any(
@@ -107,7 +113,10 @@ class RolePolicy:
 
     def require_tool(self, tool_name: str) -> None:
         """Raise PermissionDeniedError if this role cannot invoke tool_name."""
-        if tool_name not in TOOL_PERMISSIONS:
+        reqs = TOOL_PERMISSIONS.get(tool_name)
+        if reqs is None:
+            reqs = OPTIONAL_TOOL_PERMISSIONS.get(tool_name)
+        if reqs is None:
             raise ValidationError(f"Unknown tool: {tool_name!r}")
         if tool_name == "unit.flag":
             if self.has_permission("units:flag:*") or any(
@@ -117,7 +126,7 @@ class RolePolicy:
             raise PermissionDeniedError(
                 f"Role {self.role!r} lacks flag permissions ('units:flag:*')"
             )
-        for req in TOOL_PERMISSIONS[tool_name]:
+        for req in reqs:
             self.require_permission(req)
 
     def can_read_target(self) -> bool:

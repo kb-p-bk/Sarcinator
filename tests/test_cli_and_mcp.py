@@ -135,6 +135,12 @@ def test_mcp_server_role_filtered_tools_and_execution(tmp_path: Path) -> None:
         admin_tools = {t.name for t in await admin_srv.list_tools()}
         assert {"unit_import", "unit_put", "term_lock", "summary_put", "term_scan"}.issubset(admin_tools)
 
+        # project_info allowed_tools must match the tools actually exposed by MCP
+        info_res = await admin_srv.call_tool("project_info", {})
+        info_data = json.loads(info_res.content[0].text)
+        expected_mcp_names = {name.replace(".", "_") for name in info_data["role"]["allowed_tools"]}
+        assert expected_mcp_names == admin_tools
+
         # Import via admin MCP tool
         imp_res = await admin_srv.call_tool(
             "unit_import",
