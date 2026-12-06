@@ -1,0 +1,189 @@
+"""Shared segmentation helpers for optional starter text/markdown ingesters."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from sarcinator.errors import ValidationError
+
+
+def normalize_newlines(text: str) -> str:
+    """Normalize CRLF/CR line endings to LF."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def split_paragraphs(text: str) -> list[str]:
+    """Split text on blank lines into non-empty trimmed paragraphs."""
+    normalized = normalize_newlines(text)
+    blocks = re.split(r"\n\s*\n+", normalized.strip())
+    return [b.strip() for b in blocks if b.strip()]
+
+
+def chunk_paragraph(paragraph: str, max_chars: int | None = None) -> list[str]:
+    """Split an oversized paragraph along CJK/Latin sentence boundaries."""
+    if max_chars is None or max_chars <= 0 or len(paragraph) <= max_chars:
+        return [paragraph]
+
+    # Match sentences ending with CJK/Latin punctuation (plus optional closing quotes)
+    # or trailing text without terminal punctuation, splitting across newlines.
+    sentences = re.findall(
+        r"[^\n。！？!?\.]+(?:[。！？!?\.]+[」』\"'”’\)]*)|[^\n]+",
+        paragraph,
+    )
+    parts = [s.strip() for s in sentences if s and s.strip()]
+    if not parts:
+        return [paragraph]
+
+    chunks: list[str] = []
+    buf = ""
+    for part in parts:
+        if len(part) > max_chars:
+            if buf:
+                chunks.append(buf)
+                buf = ""
+            for i in range(0, len(part), max_chars):
+                chunks.append(part[i : i + max_chars])
+            continue
+
+        candidate = f"{buf}\n{part}" if buf and not _is_cjk_join(buf, part) else f"{buf}{part}"
+        if len(candidate) <= max_chars:
+            buf = candidate
+        else:
+            if buf:
+                chunks.append(buf)
+            buf = part
+    if buf:
+        chunks.append(buf)
+    return chunks
+
+
+def _is_cjk_join(left: str, right: str) -> bool:
+    if not left or not right:
+        return False
+    return _is_cjk_char(left[-1]) or _is_cjk_char(right[0])
+
+
+def _is_cjk_char(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0x3040 <= code <= 0x30FF  # Hiragana & Katakana
+        or 0x4E00 <= code <= 0x9FFF  # CJK Unified Ideographs
+        or 0xAC00 <= code <= 0xD7AF  # Hangul
+        or 0x3000 <= code <= 0x303F  # CJK Punctuation
+    )
+
+
+VALID_UNIT_MODES = ("paragraph", "line", "char_budget", "whole")
+
+
+def segment_text(
+    text: str,
+    *,
+    unit_mode: str = "paragraph",
+    min_chars: int | None = None,
+    max_chars: int | None = None,
+) -> list[str]:
+    """Segment text into units according to unit_mode, min_chars, and max_chars."""
+    if unit_mode not in VALID_UNIT_MODES:
+        raise ValidationError(
+            f"Invalid unit_mode={unit_mode!r}; expected one of {VALID_UNIT_MODES}"
+        )
+
+    normalized = normalize_newlines(text).strip()
+    if not normalized:
+        return []
+
+    if unit_mode == "whole":
+        return [normalized]
+
+    if unit_mode == "line":
+        raw_pieces = [ln.strip() for ln in normalized.split("\n") if ln.strip()]
+    else:
+        raw_pieces = split_paragraphs(normalized)
+
+    pieces: list[str] = []
+    for piece in raw_pieces:
+        pieces.extend(chunk_paragraph(piece, max_chars=max_chars))
+
+    if unit_mode == "char_budget" or (min_chars is not None and min_chars > 0):
+        return _pack_pieces(
+            pieces,
+            min_chars=min_chars or 0,
+            max_chars=max_chars,
+            separator="\n" if unit_mode == "line" else "\n\n",
+        )
+    return pieces
+
+
+def _pack_pieces(
+    pieces: list[str],
+    *,
+    min_chars: int,
+    max_chars: int | None,
+    separator: str,
+) -> list[str]:
+    """Group consecutive pieces to satisfy min_chars without exceeding max_chars."""
+    if not pieces:
+        return []
+    packed: list[str] = []
+    buf = ""
+    for piece in pieces:
+        if not buf:
+            buf = piece
+            continue
+        candidate = f"{buf}{separator}{piece}"
+        fits_max = max_chars is None or max_chars <= 0 or len(candidate) <= max_chars
+        needs_more = min_chars > 0 and len(buf) < min_chars
+        if fits_max and (needs_more or (min_chars == 0 and max_chars is not None and max_chars > 0)):
+            buf = candidate
+        else:
+            packed.append(buf)
+            buf = piece
+    if buf:
+        packed.append(buf)
+    return packed
+
+
+def build_bundle(
+    *,
+    scope_slug: str,
+    unit_texts: list[str],
+    title: str = "",
+    kind: str = "chapter",
+    seq: int | None = None,
+    scope_attributes: dict[str, Any] | None = None,
+    default_flags: list[str] | dict[str, Any] | None = None,
+    default_attributes: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a canonical import bundle dictionary from segmented unit strings."""
+    slug = scope_slug.strip()
+    if not slug:
+        raise ValidationError("scope_slug must be non-empty")
+
+    scope_obj: dict[str, Any] = {
+        "slug": slug,
+        "kind": kind,
+        "title": title,
+        "attributes": dict(scope_attributes or {}),
+    }
+    if seq is not None:
+        scope_obj["seq"] = seq
+
+    units: list[dict[str, Any]] = []
+    for idx, src in enumerate(unit_texts, start=1):
+        entry: dict[str, Any] = {
+            "seq": idx,
+            "source_text": src,
+        }
+        if default_attributes:
+            entry["attributes"] = dict(default_attributes)
+        if default_flags:
+            entry["flags"] = (
+                list(default_flags)
+                if isinstance(default_flags, list)
+                else dict(default_flags)
+            )
+        units.append(entry)
+
+    return {"scope": scope_obj, "units": units}

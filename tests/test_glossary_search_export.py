@@ -1,0 +1,184 @@
+"""Tests for CJK glossary scanning, hybrid search, semantic extension, and auto-export."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from sarcinator.config import init_project
+from sarcinator.errors import PermissionDeniedError, ValidationError
+from sarcinator.export import ExportProjector
+from sarcinator.services import (
+    import_bundle,
+    index_embeddings,
+    lock_term,
+    put_entity,
+    put_summary,
+    put_term,
+    put_unit,
+    scan_terms,
+    search_glossary,
+    search_semantic,
+    search_summaries,
+    search_units,
+)
+
+
+class _DummyEmbedder:
+    """Deterministic bag-of-characters toy embedder for testing the EmbeddingProvider contract."""
+
+    model_name = "dummy-test-v1"
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        vectors: list[list[float]] = []
+        for t in texts:
+            v0 = float(sum(1 for ch in t if ch in "魔法魔導"))
+            v1 = float(sum(1 for ch in t if ch in "剣刀斬"))
+            v2 = float(sum(1 for ch in t if ch in "王城姫"))
+            vectors.append([v0 + 0.01, v1 + 0.01, v2 + 0.01])
+        return vectors
+
+
+def test_cjk_longest_match_and_term_locking(tmp_path: Path) -> None:
+    ctx = init_project(tmp_path, source_lang="ja", target_lang="en")
+    with ctx.connect() as conn:
+        put_term(conn, source_term="魔法", target_term="magic")
+        put_term(conn, source_term="魔法学院", target_term="Magic Academy", aliases=["学院"])
+        put_term(conn, source_term="art", target_term="skill")
+
+        lock_term(conn, "魔法学院", locked=True)
+        with pytest.raises(PermissionDeniedError):
+            put_term(conn, source_term="魔法学院", target_term="Academy of Magic")
+
+        # "魔法" inside "魔法学院" is claimed by longest match; independent "魔法" still matches.
+        # "art" must not match inside "start".
+        res1 = scan_terms(conn, text="彼は魔法学院に通い、魔法を学ぶ。start")
+        matched_sources = {h["term"].source_term: h["count"] for h in res1["terms"]}
+        assert matched_sources == {"魔法学院": 1, "魔法": 1}
+
+        res2 = scan_terms(conn, text="魔法学院の門。")
+        assert [h["term"].source_term for h in res2["terms"]] == ["魔法学院"]
+
+
+def test_hybrid_search_cjk_short_tokens_and_isolation(tmp_path: Path) -> None:
+    ctx = init_project(tmp_path, source_lang="ja", target_lang="en")
+    with ctx.connect() as conn:
+        import_bundle(
+            conn,
+            {
+                "scope": {"slug": "ch01", "title": "Ch 1"},
+                "units": [
+                    {
+                        "id": "ch01.u0001",
+                        "source_text": "炎の剣を抜いた。",
+                        "target_text": "He drew the Flame Sword.",
+                        "notes": "Artifact sword",
+                        "flags": ["translated"],
+                    },
+                    {
+                        "id": "ch01.u0002",
+                        "source_text": "魔法陣が青白く光る。",
+                        "target_text": "The magic circle glowed pale blue.",
+                    },
+                ],
+            },
+        )
+        put_term(conn, source_term="炎の剣", target_term="Flame Sword", aliases=["紅蓮の剣"])
+        put_summary(conn, kind="recap", title="Battle", content="主人公が炎の剣を手に入れた。")
+
+        # 1-char CJK query ("剣") uses LIKE fallback cleanly
+        assert [u.id for u in search_units(conn, "剣")] == ["ch01.u0001"]
+        # 3-char CJK query ("魔法陣") uses trigram FTS5
+        assert [u.id for u in search_units(conn, "魔法陣")] == ["ch01.u0002"]
+        # English word + punctuation safety
+        assert [u.id for u in search_units(conn, "Flame")] == ["ch01.u0001"]
+        # include_target=False prevents probing target_text or notes
+        assert search_units(conn, "Flame", include_target=False) == []
+
+        assert len(search_glossary(conn, "紅蓮の剣")) == 1
+        assert len(search_summaries(conn, "炎の剣")) == 1
+
+
+def test_extensible_semantic_search_interface(tmp_path: Path) -> None:
+    ctx = init_project(tmp_path, source_lang="ja", target_lang="en")
+    with ctx.connect() as conn:
+        import_bundle(
+            conn,
+            {
+                "scope": {"slug": "ch01"},
+                "units": [
+                    {"id": "ch01.u0001", "source_text": "魔法と魔導の書"},
+                    {"id": "ch01.u0002", "source_text": "鋭い剣で斬る"},
+                ],
+            },
+        )
+        with pytest.raises(ValidationError, match="No EmbeddingProvider"):
+            search_semantic(conn, "魔法", provider=None)
+
+        provider = _DummyEmbedder()
+        count = index_embeddings(conn, provider, entity_type="unit", field="source_text")
+        assert count == 2
+
+        hits = search_semantic(conn, "魔導", provider=provider, limit=2)
+        assert hits[0]["item"].id == "ch01.u0001"
+        assert hits[0]["score"] > hits[1]["score"]
+
+
+def test_export_projector_incremental_and_zero_units(tmp_path: Path) -> None:
+    # Works with 0 units
+    ctx = init_project(tmp_path, source_lang="ja", target_lang="en", export_mode="on_write")
+    projector = ExportProjector(ctx)
+    with ctx.connect() as conn:
+        put_term(conn, source_term="勇者", target_term="Hero", locked=True)
+        put_summary(conn, kind="style", title="Style Guide", content="Keep dialogue crisp.")
+        put_entity(conn, canonical_name="アリス", target_name="Alice")
+        written = projector.maybe_auto_export(conn, glossary=True, memory=True, project_meta=True)
+        assert (tmp_path / "exports" / "glossary.md").is_file()
+        assert (tmp_path / "exports" / "summaries.md").is_file()
+        assert (tmp_path / "exports" / "json" / "glossary.json").is_file()
+        assert (tmp_path / "exports" / "json" / "project.json").is_file()
+        assert len(written) == 5
+
+        # Import scope + translate 1 unit + incremental export
+        import_bundle(
+            conn,
+            {
+                "scope": {"slug": "ch01", "title": "Chapter 1: Dawn"},
+                "units": [
+                    {"source_text": "夜明けだ。", "attributes": {"speaker": "Alice"}},
+                    {"source_text": "行こう。"},
+                ],
+            },
+        )
+        put_unit(conn, "ch01.u0001", target_text="It is dawn.", set_flags=["translated"])
+        scope_files = projector.maybe_auto_export(conn, scope_ids=["ch01"])
+        assert len(scope_files) == 3
+
+        target_md = (tmp_path / "exports" / "target" / "ch01.md").read_text(encoding="utf-8")
+        assert "# Chapter 1: Dawn" in target_md
+        assert "It is dawn." in target_md
+        assert "[Untranslated: ch01.u0002]" in target_md
+
+        bilingual_md = (tmp_path / "exports" / "bilingual" / "ch01.md").read_text(encoding="utf-8")
+        assert "夜明けだ。" in bilingual_md
+        assert "flags: `translated`" in bilingual_md
+
+        scope_json = json.loads(
+            (tmp_path / "exports" / "json" / "scopes" / "ch01.json").read_text(encoding="utf-8")
+        )
+        assert scope_json["scope"]["slug"] == "ch01"
+        assert len(scope_json["units"]) == 2
+        assert scope_json["units"][0]["flags"]["translated"]["value"] is True
+
+    # Manual mode skips maybe_auto_export
+    manual_dir = tmp_path / "manual_proj"
+    ctx_manual = init_project(manual_dir, source_lang="ja", target_lang="en", export_mode="manual")
+    proj_manual = ExportProjector(ctx_manual)
+    with ctx_manual.connect() as conn:
+        put_term(conn, source_term="剣", target_term="Sword")
+        assert proj_manual.maybe_auto_export(conn, glossary=True) == []
+        assert not (manual_dir / "exports" / "glossary.md").exists()
+        assert len(proj_manual.export_all(conn)) > 0
+        assert (manual_dir / "exports" / "glossary.md").is_file()
