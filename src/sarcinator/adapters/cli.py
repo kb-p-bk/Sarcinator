@@ -215,6 +215,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ul.add_argument("--without-flag", default=None)
     p_ul.add_argument("--status", default=None)
     p_ul.add_argument("--attr", action="append")
+    p_ul.add_argument("--order-by", choices=["seq", "updated_at_desc", "updated_at_asc"], default="seq")
     p_ul.add_argument("--limit", type=int, default=100)
     p_ul.add_argument("--offset", type=int, default=0)
 
@@ -247,6 +248,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_ur.add_argument("unit_id")
     p_ur.add_argument("revision_id", type=int)
     p_ur.add_argument("--mode", choices=["undo", "restore"], default="undo")
+
+    p_urr = sub_unit.add_parser("recent-revisions")
+    p_urr.add_argument("--scope", default=None)
+    p_urr.add_argument("--unit", dest="unit_id", default=None)
+    p_urr.add_argument("--limit", type=int, default=20)
+
+    # resume
+    p_res = sub.add_parser("resume", help="One-call session resume context bundle")
+    p_res.add_argument("--scope", default=None)
+    p_res.add_argument("--before", type=int, default=3)
+    p_res.add_argument("--after", type=int, default=5)
+    p_res.add_argument("--recent", type=int, default=5)
+    p_res.add_argument("--flagged-limit", type=int, default=10)
+    p_res.add_argument("--no-terms", action="store_true")
 
     # summary
     p_sum = sub.add_parser("summary", help="Manage scoped recaps and look-ahead summaries")
@@ -495,6 +510,16 @@ def _dispatch(args: argparse.Namespace) -> Any:
 
     gw = _open_gateway(args)
 
+    if args.command == "resume":
+        return gw.session_resume(
+            scope=args.scope,
+            window_before=args.before,
+            window_after=args.after,
+            recent_limit=args.recent,
+            flagged_limit=args.flagged_limit,
+            include_terms_in_window=not args.no_terms,
+        )
+
     if args.command == "info":
         return gw.project_info()
 
@@ -625,6 +650,7 @@ def _dispatch(args: argparse.Namespace) -> Any:
                 without_flag=args.without_flag,
                 status=args.status,
                 attr_filters=_parse_kv(args.attr) or None,
+                order_by=args.order_by,
                 limit=args.limit,
                 offset=args.offset,
             )
@@ -652,6 +678,10 @@ def _dispatch(args: argparse.Namespace) -> Any:
             return gw.unit_history(args.unit_id, limit=args.limit)
         if args.subcommand == "revert":
             return gw.unit_revert(args.unit_id, args.revision_id, mode=args.mode)
+        if args.subcommand == "recent-revisions":
+            return gw.unit_recent_revisions(
+                scope=args.scope, unit_id=args.unit_id, limit=args.limit
+            )
 
     if args.command == "summary":
         if args.subcommand == "put":

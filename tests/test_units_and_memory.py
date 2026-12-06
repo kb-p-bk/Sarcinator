@@ -12,6 +12,7 @@ from sarcinator.services import (
     add_entity_state,
     delete_summary,
     get_entity,
+    get_recent_revisions,
     get_unit,
     get_unit_history,
     get_unit_window,
@@ -114,6 +115,16 @@ def test_unit_window_queue_flags_and_revisions(tmp_path: Path) -> None:
 
         forced = put_unit(conn, "ch01.u0002", target_text="Editor override", force_locked=True)
         assert forced.target_text == "Editor override"
+
+        # order_by="updated_at_desc", flags_any, and get_recent_revisions across scope
+        put_unit(conn, "ch01.u0001", target_text="Updated first unit.", set_flags=["uncertain_term"])
+        recent_u = list_units(conn, scope="ch01", order_by="updated_at_desc")
+        assert recent_u[0].id == "ch01.u0001"
+        any_flagged = list_units(conn, flags_any=["locked", "uncertain_term"])
+        assert {u.id for u in any_flagged} == {"ch01.u0001", "ch01.u0002"}
+        recent_revs = get_recent_revisions(conn, scope="ch01", limit=3)
+        assert len(recent_revs) == 3
+        assert recent_revs[0].unit_id == "ch01.u0001"
 
 
 def test_zero_ingestion_summaries_entities_and_raw_scan(tmp_path: Path) -> None:

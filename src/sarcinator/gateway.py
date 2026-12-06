@@ -22,6 +22,7 @@ from sarcinator.services import (
     define_flag,
     delete_summary,
     get_entity,
+    get_recent_revisions,
     get_scope,
     get_summary,
     get_term,
@@ -112,12 +113,31 @@ class WorkbenchGateway:
                     f"Role {self.policy.role!r} cannot clear flag {fname!r}"
                 )
 
-    def project_info(self) -> dict[str, Any]:
-        self.policy.require_tool("project.info")
-        with self._conn() as conn:
-            scopes = list_scopes(conn)
-            flags = list_flags(conn)
-            attrs = list_attrs(conn)
+    def _collect_counts(self, conn: Connection, *, scope: str | None = None) -> dict[str, Any]:
+        scope_list_all = list_scopes(conn)
+        if scope is not None:
+            target_scope = get_scope(conn, scope)
+            total_units = int(
+                conn.execute(
+                    select(func.count())
+                    .select_from(units)
+                    .where(units.c.scope_id == target_scope.id)
+                ).scalar_one()
+            )
+            status_rows = conn.execute(
+                select(units.c.status, func.count().label("cnt"))
+                .where(units.c.scope_id == target_scope.id)
+                .group_by(units.c.status)
+                .order_by(units.c.status)
+            ).mappings().fetchall()
+            flag_rows = conn.execute(
+                select(unit_flags.c.flag_name, func.count().label("cnt"))
+                .join(units, units.c.id == unit_flags.c.unit_id)
+                .where(units.c.scope_id == target_scope.id)
+                .group_by(unit_flags.c.flag_name)
+                .order_by(unit_flags.c.flag_name)
+            ).mappings().fetchall()
+        else:
             total_units = int(conn.execute(select(func.count()).select_from(units)).scalar_one())
             status_rows = conn.execute(
                 select(units.c.status, func.count().label("cnt"))
@@ -129,15 +149,38 @@ class WorkbenchGateway:
                 .group_by(unit_flags.c.flag_name)
                 .order_by(unit_flags.c.flag_name)
             ).mappings().fetchall()
-            summary_count = int(
-                conn.execute(select(func.count()).select_from(summaries)).scalar_one()
-            )
-            entity_count = int(
-                conn.execute(select(func.count()).select_from(entities)).scalar_one()
-            )
-            term_count = int(
-                conn.execute(select(func.count()).select_from(glossary_terms)).scalar_one()
-            )
+
+        summary_count = int(conn.execute(select(func.count()).select_from(summaries)).scalar_one())
+        entity_count = int(conn.execute(select(func.count()).select_from(entities)).scalar_one())
+        term_count = int(
+            conn.execute(select(func.count()).select_from(glossary_terms)).scalar_one()
+        )
+        return {
+            "scopes": len(scope_list_all),
+            "units": total_units,
+            "by_status": {str(r["status"]): int(r["cnt"]) for r in status_rows},
+            "by_flag": {str(r["flag_name"]): int(r["cnt"]) for r in flag_rows},
+            "summaries": summary_count,
+            "entities": entity_count,
+            "glossary_terms": term_count,
+        }
+
+    def _redact_revisions(self, revs: list[Any]) -> list[dict[str, Any]]:
+        plain = to_plain(revs)
+        if self.policy.can_read_target():
+            return plain
+        for item in plain:
+            if item.get("field") in ("target_text", "notes"):
+                item["old_value"] = None
+                item["new_value"] = None
+        return plain
+
+    def project_info(self) -> dict[str, Any]:
+        self.policy.require_tool("project.info")
+        with self._conn() as conn:
+            flags = list_flags(conn)
+            attrs = list_attrs(conn)
+            counts = self._collect_counts(conn)
         return {
             "project": {
                 "root": str(self.ctx.root),
@@ -151,15 +194,7 @@ class WorkbenchGateway:
                 "permissions": list(self.policy.permissions),
                 "allowed_tools": self.policy.allowed_tools(),
             },
-            "counts": {
-                "scopes": len(scopes),
-                "units": total_units,
-                "by_status": {str(r["status"]): int(r["cnt"]) for r in status_rows},
-                "by_flag": {str(r["flag_name"]): int(r["cnt"]) for r in flag_rows},
-                "summaries": summary_count,
-                "entities": entity_count,
-                "glossary_terms": term_count,
-            },
+            "counts": counts,
             "flag_definitions": to_plain(flags),
             "attr_definitions": to_plain(attrs),
         }
@@ -311,11 +346,13 @@ class WorkbenchGateway:
         *,
         scope: str | None = None,
         flag: str | None = None,
+        flags_any: list[str] | None = None,
         without_flag: str | None = None,
         status: str | None = None,
         attr_filters: dict[str, Any] | None = None,
         seq_min: int | None = None,
         seq_max: int | None = None,
+        order_by: str = "seq",
         limit: int = 100,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
@@ -326,11 +363,13 @@ class WorkbenchGateway:
                     conn,
                     scope=scope,
                     flag=flag,
+                    flags_any=flags_any,
                     without_flag=without_flag,
                     status=status,
                     attr_filters=attr_filters,
                     seq_min=seq_min,
                     seq_max=seq_max,
+                    order_by=order_by,
                     limit=limit,
                     offset=offset,
                     include_target=self.policy.can_read_target(),
@@ -426,7 +465,144 @@ class WorkbenchGateway:
     def unit_history(self, unit_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
         self.policy.require_tool("unit.history")
         with self._conn() as conn:
-            return to_plain(get_unit_history(conn, unit_id, limit=limit))
+            return self._redact_revisions(get_unit_history(conn, unit_id, limit=limit))
+
+    def unit_recent_revisions(
+        self,
+        *,
+        scope: str | None = None,
+        unit_id: str | None = None,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        self.policy.require_tool("unit.recent_revisions")
+        with self._conn() as conn:
+            return self._redact_revisions(
+                get_recent_revisions(conn, scope=scope, unit_id=unit_id, limit=limit)
+            )
+
+    def session_resume(
+        self,
+        *,
+        scope: str | None = None,
+        window_before: int = 3,
+        window_after: int = 5,
+        recent_limit: int = 5,
+        flagged_limit: int = 10,
+        attention_flags: list[str] | None = None,
+        include_terms_in_window: bool = True,
+    ) -> dict[str, Any]:
+        """Return a single-call bootstrap payload for resuming a translation or review session."""
+        self.policy.require_tool("session.resume")
+        include_target = self.policy.can_read_target()
+        attn_flags = attention_flags or [
+            "needs_revisit",
+            "uncertain_term",
+            "honorific_check",
+            "style_polish",
+            "continuity_check",
+        ]
+
+        with self._conn() as conn:
+            counts = self._collect_counts(conn, scope=scope)
+
+            summaries_grouped: dict[str, list[dict[str, Any]]] = {
+                "handoff": [],
+                "style": [],
+                "recap": [],
+                "lookahead": [],
+            }
+            if self.policy.has_permission("summaries:read"):
+                for kind_name, cap in (
+                    ("handoff", 3),
+                    ("style", 5),
+                    ("recap", 5),
+                    ("lookahead", 5),
+                ):
+                    summaries_grouped[kind_name] = to_plain(
+                        list_summaries(
+                            conn,
+                            scope=scope,
+                            kind=kind_name,
+                            include_global=True,
+                            limit=cap,
+                        )
+                    )
+
+            recent_units = to_plain(
+                list_units(
+                    conn,
+                    scope=scope,
+                    order_by="updated_at_desc",
+                    limit=recent_limit,
+                    include_target=include_target,
+                )
+            )
+            recent_revs = self._redact_revisions(
+                get_recent_revisions(conn, scope=scope, limit=recent_limit)
+            )
+            flagged_units = to_plain(
+                list_units(
+                    conn,
+                    scope=scope,
+                    flags_any=attn_flags,
+                    limit=flagged_limit,
+                    include_target=include_target,
+                )
+            )
+            nxt = next_unit(
+                conn,
+                scope=scope,
+                without_flag="translated",
+                include_target=include_target,
+            )
+            next_win = (
+                to_plain(
+                    get_unit_window(
+                        conn,
+                        nxt.id,
+                        before=window_before,
+                        after=window_after,
+                        include_target=include_target,
+                    )
+                )
+                if nxt is not None
+                else None
+            )
+            window_terms = (
+                to_plain(
+                    scan_terms(
+                        conn,
+                        unit_id=nxt.id,
+                        before=window_before,
+                        after=window_after,
+                        scope=scope,
+                        include_entities=self.policy.has_permission("entities:read"),
+                    )
+                )
+                if nxt is not None
+                and include_terms_in_window
+                and self.policy.has_permission("glossary:read")
+                else None
+            )
+
+        return {
+            "project": {
+                "name": self.ctx.config.project_name,
+                "source_lang": self.ctx.config.source_lang,
+                "target_lang": self.ctx.config.target_lang,
+                "export_mode": self.ctx.config.export.mode,
+            },
+            "role": self.policy.role,
+            "scope": scope,
+            "counts": counts,
+            "summaries": summaries_grouped,
+            "recent_units": recent_units,
+            "recent_revisions": recent_revs,
+            "flagged_units": flagged_units,
+            "next_unit": to_plain(nxt) if nxt is not None else None,
+            "next_window": next_win,
+            "window_terms": window_terms,
+        }
 
     def unit_revert(
         self, unit_id: str, revision_id: int, *, mode: str = "undo"

@@ -20,6 +20,10 @@ See [cli_and_tools.md](./references/cli_and_tools.md) for the complete tool and 
 
 ## Composable Workflows
 
+### 0. Starting or Resuming a Session
+- **Start:** Call `session_resume(scope=...)` first. In a single call it returns progress counts, `handoff` / `style` / `recap` / `lookahead` summaries, recently modified units and revisions (`updated_at DESC`), flagged attention units, the next untranslated unit with its context window, and matched glossary/entity terms.
+- **Checkpoint / End of Session:** Save translator handoff notes separately from story recaps with `summary_put(kind="handoff", title="Session handoff", content="...")` (mentioning where you stopped, draft/reviewed status, and open questions).
+
 ### 1. Look-Ahead Summarization (`lookahead` or `admin`)
 - Inspect upcoming source text with `unit_list` or `unit_window(unit_id, before=..., after=...)`.
 - Record plot threads, foreshadowing, or chapter recaps with `summary_put(kind="lookahead" | "recap" | "style", ...)`.
@@ -29,7 +33,7 @@ See [cli_and_tools.md](./references/cli_and_tools.md) for the complete tool and 
 1. Pick the next work item: `unit_next(without_flag="translated", scope=...)` (or `unit_list(flag="needs_revisit")`).
 2. Read surrounding context: `unit_window(unit_id, before=5, after=3)`.
 3. Retrieve relevant terminology and character cards automatically: `term_scan(unit_id=..., before=2, after=2)`.
-4. Check existing recaps/look-ahead notes (`summary_list`) or search prior occurrences (`search_units`, `search_glossary`).
+4. Check existing recaps, handoff notes, and look-ahead summaries (`summary_list`) or search prior occurrences (`search_units`, `search_glossary`).
 5. Write the translation with `unit_put`:
    - Set `set_flags=["translated"]` once translated.
    - Add attention flags such as `needs_revisit`, `uncertain_term`, `honorific_check`, `style_polish`, or `continuity_check` (plus `notes`) whenever something needs a second pass.

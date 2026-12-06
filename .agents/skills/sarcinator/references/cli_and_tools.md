@@ -2,9 +2,9 @@
 
 ## MCP Tools (Underscore Names)
 
-- **Project & Schema:** `project_info`, `flag_define`, `flag_list`, `attr_define`, `attr_list`
+- **Session & Progress:** `session_resume`, `project_info`, `flag_define`, `flag_list`, `attr_define`, `attr_list`
 - **Scopes & Canonical Import:** `scope_upsert`, `scope_list`, `unit_import`
-- **Units, Flags & Revisions:** `unit_get`, `unit_window`, `unit_next`, `unit_list`, `unit_put`, `unit_flag`, `unit_attr`, `unit_history`, `unit_revert`
+- **Units, Flags & Revisions:** `unit_get`, `unit_window`, `unit_next`, `unit_list`, `unit_put`, `unit_flag`, `unit_attr`, `unit_history`, `unit_recent_revisions`, `unit_revert`
 - **Summaries & Entities:** `summary_put`, `summary_get`, `summary_list`, `summary_delete`, `entity_put`, `entity_get`, `entity_list`, `entity_state_add`, `entity_state_list`
 - **Glossary & CJK Scanner:** `term_put`, `term_get`, `term_list`, `term_lock`, `term_scan`
 - **Search & Export:** `search_units`, `search_glossary`, `search_summaries`, `export_run`
@@ -20,15 +20,19 @@
 Global flags must precede the subcommand:
 
 ```bash
+sarcinator --project <dir> --role <role> --json resume --scope ch01
 sarcinator --project <dir> --role <role> --json info
 sarcinator --project <dir> --json unit next --without-flag translated
 sarcinator --project <dir> --json unit window ch01.u0005 --before 5 --after 3
 sarcinator --project <dir> --json unit list --flag needs_revisit
+sarcinator --project <dir> --json unit list --order-by updated_at_desc --limit 10
+sarcinator --project <dir> --json unit recent-revisions --limit 10
 sarcinator --project <dir> --json unit put ch01.u0005 --target "..." --flag translated --flag needs_revisit
 sarcinator --project <dir> --json unit flag ch01.u0005 --clear needs_revisit --set reviewed
 sarcinator --project <dir> --json term scan --unit ch01.u0005 --before 2 --after 2
 sarcinator --project <dir> --json term scan --text "raw CJK or Latin passage"
 sarcinator --project <dir> --json search units "query" --field source --field target
+sarcinator --project <dir> --json summary put --kind handoff --scope ch01 --title "Handoff" --content "..."
 sarcinator --project <dir> --json summary put --kind lookahead --scope ch02 --title "Ch 2" --content "..."
 sarcinator --project <dir> --json export --all
 ```

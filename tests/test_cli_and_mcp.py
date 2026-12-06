@@ -107,6 +107,22 @@ def test_cli_end_to_end_workflow(tmp_path: Path, capsys: object) -> None:
     scan_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
     assert scan_out["terms"][0]["term"]["target_term"] == "Magic Academy"
 
+    # CLI resume, unit list --order-by updated_at_desc, and unit recent-revisions
+    assert cli_main(["--project", str(proj_dir), "--json", "resume", "--scope", "ch01"]) == 0
+    resume_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert resume_out["next_unit"]["id"] == "ch01.u0002"
+    assert resume_out["recent_units"][0]["id"] == "ch01.u0001"
+
+    assert cli_main(
+        ["--project", str(proj_dir), "--json", "unit", "list", "--order-by", "updated_at_desc", "--limit", "1"]
+    ) == 0
+    ordered_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert [u["id"] for u in ordered_out] == ["ch01.u0001"]
+
+    assert cli_main(["--project", str(proj_dir), "--json", "unit", "recent-revisions", "--limit", "5"]) == 0
+    revs_out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    assert len(revs_out) >= 1
+
     # Lookahead role rejected when attempting unit put
     rc = cli_main(
         [

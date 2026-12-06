@@ -140,22 +140,26 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
     def unit_list(
         scope: str | None = None,
         flag: str | None = None,
+        flags_any: list[str] | None = None,
         without_flag: str | None = None,
         status: str | None = None,
         attr_filters: dict[str, Any] | None = None,
         seq_min: int | None = None,
         seq_max: int | None = None,
+        order_by: str = "seq",
         limit: int = 100,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
         return gw.unit_list(
             scope=scope,
             flag=flag,
+            flags_any=flags_any,
             without_flag=without_flag,
             status=status,
             attr_filters=attr_filters,
             seq_min=seq_min,
             seq_max=seq_max,
+            order_by=order_by,
             limit=limit,
             offset=offset,
         )
@@ -203,6 +207,32 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
 
     def unit_history(unit_id: str, limit: int = 50) -> list[dict[str, Any]]:
         return gw.unit_history(unit_id, limit=limit)
+
+    def unit_recent_revisions(
+        scope: str | None = None,
+        unit_id: str | None = None,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        return gw.unit_recent_revisions(scope=scope, unit_id=unit_id, limit=limit)
+
+    def session_resume(
+        scope: str | None = None,
+        window_before: int = 3,
+        window_after: int = 5,
+        recent_limit: int = 5,
+        flagged_limit: int = 10,
+        attention_flags: list[str] | None = None,
+        include_terms_in_window: bool = True,
+    ) -> dict[str, Any]:
+        return gw.session_resume(
+            scope=scope,
+            window_before=window_before,
+            window_after=window_after,
+            recent_limit=recent_limit,
+            flagged_limit=flagged_limit,
+            attention_flags=attention_flags,
+            include_terms_in_window=include_terms_in_window,
+        )
 
     def unit_revert(unit_id: str, revision_id: int, mode: str = "undo") -> dict[str, Any]:
         return gw.unit_revert(unit_id, revision_id, mode=mode)
@@ -399,13 +429,15 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         ("unit.get", "unit_get", "Fetch a single unit by ID.", unit_get),
         ("unit.window", "unit_window", "Fetch a sliding context window around a unit.", unit_window),
         ("unit.next", "unit_next", "Find the next unit matching status, flag, or attribute filters.", unit_next),
-        ("unit.list", "unit_list", "List units matching scope, flag, status, or attribute filters.", unit_list),
+        ("unit.list", "unit_list", "List units matching scope, flag/flags_any, status, or attribute filters (order_by: 'seq' | 'updated_at_desc' | 'updated_at_asc').", unit_list),
         ("unit.put", "unit_put", "Write or update unit translation, notes, status, flags, or attributes.", unit_put),
         ("unit.flag", "unit_flag", "Set or clear flags on one or more units.", unit_flag),
         ("unit.attr", "unit_attr", "Set or update custom attributes on a unit.", unit_attr),
         ("unit.history", "unit_history", "Inspect revision history for a unit.", unit_history),
+        ("unit.recent_revisions", "unit_recent_revisions", "List the most recent revisions across the project or a scope (for out-of-order edit tracking).", unit_recent_revisions),
         ("unit.revert", "unit_revert", "Undo a revision (mode='undo', restores old_value from before revision_id) or restore a revision snapshot (mode='restore', restores new_value).", unit_revert),
-        ("summary.put", "summary_put", "Create or update a scoped recap, look-ahead note, or style guide.", summary_put),
+        ("session.resume", "session_resume", "One-call session bootstrap: returns progress counts, summaries (handoff/style/recap/lookahead), recent units/revisions, flagged units, next untranslated unit with context window, and matched glossary/entity terms.", session_resume),
+        ("summary.put", "summary_put", "Create or update a summary (kinds: 'recap', 'lookahead', 'style', 'handoff', 'plot_thread', or custom).", summary_put),
         ("summary.get", "summary_get", "Fetch a summary by ID.", summary_get),
         ("summary.list", "summary_list", "List summaries filtered by scope or kind.", summary_list),
         ("summary.delete", "summary_delete", "Delete a summary by ID.", summary_delete),

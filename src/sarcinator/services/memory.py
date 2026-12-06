@@ -121,12 +121,19 @@ def list_summaries(
     *,
     scope: str | None = None,
     kind: str | None = None,
+    include_global: bool = False,
     limit: int = 100,
 ) -> list[Summary]:
-    """List summaries filtered by optional scope and kind."""
+    """List summaries filtered by optional scope (optionally including global) and kind."""
     stmt = select(summaries)
     if scope is not None:
-        stmt = stmt.where(summaries.c.scope_id == resolve_scope_id(conn, scope))
+        scope_id = resolve_scope_id(conn, scope)
+        if include_global:
+            stmt = stmt.where(
+                or_(summaries.c.scope_id == scope_id, summaries.c.scope_id.is_(None))
+            )
+        else:
+            stmt = stmt.where(summaries.c.scope_id == scope_id)
     if kind is not None:
         stmt = stmt.where(summaries.c.kind == kind)
     rows = conn.execute(

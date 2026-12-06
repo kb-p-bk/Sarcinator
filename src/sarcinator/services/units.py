@@ -89,6 +89,7 @@ def build_unit_filter_clauses(
     *,
     scope: str | None = None,
     flag: str | None = None,
+    flags_any: list[str] | None = None,
     without_flag: str | None = None,
     status: str | None = None,
     attr_filters: dict[str, Any] | None = None,
@@ -120,6 +121,18 @@ def build_unit_filter_clauses(
             )
         )
 
+    if flags_any:
+        clauses.append(
+            exists(
+                select(1).where(
+                    and_(
+                        unit_flags.c.unit_id == units.c.id,
+                        unit_flags.c.flag_name.in_(list(flags_any)),
+                    )
+                )
+            )
+        )
+
     if without_flag is not None:
         clauses.append(
             ~exists(
@@ -136,36 +149,61 @@ def build_unit_filter_clauses(
     return clauses
 
 
+VALID_UNIT_ORDER_BY = ("seq", "updated_at_desc", "updated_at_asc")
+
+
 def list_units(
     conn: Connection,
     *,
     scope: str | None = None,
     flag: str | None = None,
+    flags_any: list[str] | None = None,
     without_flag: str | None = None,
     status: str | None = None,
     attr_filters: dict[str, Any] | None = None,
     seq_min: int | None = None,
     seq_max: int | None = None,
+    order_by: str = "seq",
     limit: int = 100,
     offset: int = 0,
     include_target: bool = True,
 ) -> list[Unit]:
-    """Query units in canonical scope/sequence order with flexible flag and attribute filters."""
+    """Query units with flexible flag, attribute, ordering, and pagination options."""
+    if order_by not in VALID_UNIT_ORDER_BY:
+        raise ValidationError(
+            f"Invalid order_by={order_by!r}; expected one of {VALID_UNIT_ORDER_BY}"
+        )
+
     clauses = build_unit_filter_clauses(
         conn,
         scope=scope,
         flag=flag,
+        flags_any=flags_any,
         without_flag=without_flag,
         status=status,
         attr_filters=attr_filters,
         seq_min=seq_min,
         seq_max=seq_max,
     )
+    if order_by in ("updated_at_desc", "updated_at_asc"):
+        latest_rev_sq = func.coalesce(
+            select(func.max(unit_revisions.c.id))
+            .where(unit_revisions.c.unit_id == units.c.id)
+            .scalar_subquery(),
+            0,
+        )
+        if order_by == "updated_at_desc":
+            order_cols = (units.c.updated_at.desc(), latest_rev_sq.desc(), units.c.id.desc())
+        else:
+            order_cols = (units.c.updated_at.asc(), latest_rev_sq.asc(), units.c.id.asc())
+    else:
+        order_cols = (scopes.c.seq.asc(), units.c.seq.asc(), units.c.id.asc())
+
     stmt = (
         select(units)
         .join(scopes, scopes.c.id == units.c.scope_id)
         .where(*clauses)
-        .order_by(scopes.c.seq.asc(), units.c.seq.asc(), units.c.id.asc())
+        .order_by(*order_cols)
         .limit(int(limit))
         .offset(int(offset))
     )
@@ -546,6 +584,20 @@ def set_unit_attrs(
     )
 
 
+def _row_to_revision(r: Any) -> UnitRevision:
+    return UnitRevision(
+        id=int(r["id"]),
+        unit_id=str(r["unit_id"]),
+        field=str(r["field"]),
+        old_value=r["old_value"],
+        new_value=r["new_value"],
+        reason=str(r["reason"]),
+        agent_id=str(r["agent_id"]),
+        role=str(r["role"]),
+        created_at=str(r["created_at"]),
+    )
+
+
 def get_unit_history(
     conn: Connection,
     unit_id: str,
@@ -562,20 +614,29 @@ def get_unit_history(
         .order_by(unit_revisions.c.id.desc())
         .limit(int(limit))
     ).mappings().fetchall()
-    return [
-        UnitRevision(
-            id=int(r["id"]),
-            unit_id=str(r["unit_id"]),
-            field=str(r["field"]),
-            old_value=r["old_value"],
-            new_value=r["new_value"],
-            reason=str(r["reason"]),
-            agent_id=str(r["agent_id"]),
-            role=str(r["role"]),
-            created_at=str(r["created_at"]),
+    return [_row_to_revision(r) for r in rows]
+
+
+def get_recent_revisions(
+    conn: Connection,
+    *,
+    scope: str | None = None,
+    unit_id: str | None = None,
+    limit: int = 20,
+) -> list[UnitRevision]:
+    """Fetch the most recent revisions across the project or within a scope."""
+    stmt = select(unit_revisions)
+    if scope is not None:
+        scope_id = resolve_scope_id(conn, scope)
+        stmt = stmt.join(units, units.c.id == unit_revisions.c.unit_id).where(
+            units.c.scope_id == scope_id
         )
-        for r in rows
-    ]
+    if unit_id is not None:
+        stmt = stmt.where(unit_revisions.c.unit_id == unit_id)
+    rows = conn.execute(
+        stmt.order_by(unit_revisions.c.id.desc()).limit(int(limit))
+    ).mappings().fetchall()
+    return [_row_to_revision(r) for r in rows]
 
 
 def revert_unit(

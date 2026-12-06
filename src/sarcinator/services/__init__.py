@@ -40,6 +40,7 @@ from sarcinator.services.search import (
     search_units,
 )
 from sarcinator.services.units import (
+    get_recent_revisions,
     get_unit,
     get_unit_history,
     get_unit_window,
@@ -59,6 +60,7 @@ __all__ = [
     "define_flag",
     "delete_summary",
     "get_entity",
+    "get_recent_revisions",
     "get_scope",
     "get_summary",
     "get_term",
