@@ -336,3 +336,58 @@ def test_export_flag_notes_in_target_and_bilingual(tmp_path: Path) -> None:
     assert reloaded.config.export.include_flag_notes_in_bilingual is True
 
 
+def test_export_hot_reloads_sarcinator_toml_flag_notes_in_live_gateway(tmp_path: Path) -> None:
+    from sarcinator.gateway import WorkbenchGateway
+
+    ctx = init_project(
+        tmp_path,
+        source_lang="la",
+        target_lang="en",
+        include_notes_in_target=True,
+    )
+    gw = WorkbenchGateway(ctx, role="admin")
+    gw.unit_import(
+        {
+            "scope": {"slug": "brutus", "title": "Cicero: Brutus"},
+            "units": [{"source_text": "[207] adnu merabatur."}],
+        }
+    )
+
+    # Simulate editing sarcinator.toml mid-session while MCP/gateway is already running
+    toml_path = tmp_path / "sarcinator.toml"
+    toml_text = toml_path.read_text(encoding="utf-8")
+    toml_text = toml_text.replace(
+        "include_flag_notes_in_target = false", "include_flag_notes_in_target = true"
+    ).replace(
+        "include_flag_notes_in_bilingual = false", "include_flag_notes_in_bilingual = true"
+    )
+    toml_path.write_text(toml_text, encoding="utf-8")
+
+    gw.unit_put_batch(
+        [
+            {
+                "unit_id": "brutus.u0001",
+                "target_text": "[207] Was numbered.",
+                "set_flags": {
+                    "translated": True,
+                    "source_typo": {"note": "adnu merabatur -> adnumerabatur"},
+                    "textual_crux": {"note": "Editorial insertion <tum et>"},
+                },
+            }
+        ]
+    )
+
+    target_md = (tmp_path / "exports" / "target" / "brutus.md").read_text(encoding="utf-8")
+    assert "> - **source_typo:** adnu merabatur -> adnumerabatur" in target_md
+    assert "> - **textual_crux:** Editorial insertion <tum et>" in target_md
+
+    bilingual_md = (tmp_path / "exports" / "bilingual" / "brutus.md").read_text(encoding="utf-8")
+    assert "**Flag Notes:**" in bilingual_md
+    assert "- **source_typo:** adnu merabatur -> adnumerabatur" in bilingual_md
+    assert "- **textual_crux:** Editorial insertion <tum et>" in bilingual_md
+
+    info = gw.project_info()
+    assert info["project"]["export"]["include_flag_notes_in_target"] is True
+    assert info["project"]["export"]["include_flag_notes_in_bilingual"] is True
+
+

@@ -290,6 +290,7 @@ class WorkbenchGateway:
 
     def project_info(self) -> dict[str, Any]:
         self.policy.require_tool("project.info")
+        self.ctx.refresh_config()
         with self._conn() as conn:
             flags = list_flags(conn)
             attrs = list_attrs(conn)
@@ -301,6 +302,13 @@ class WorkbenchGateway:
                 "source_lang": self.ctx.config.source_lang,
                 "target_lang": self.ctx.config.target_lang,
                 "export_mode": self.ctx.config.export.mode,
+                "export": {
+                    "mode": self.ctx.config.export.mode,
+                    "include_notes_in_target": self.ctx.config.export.include_notes_in_target,
+                    "include_flag_notes_in_target": self.ctx.config.export.include_flag_notes_in_target,
+                    "include_flag_notes_in_bilingual": self.ctx.config.export.include_flag_notes_in_bilingual,
+                    "target_unit_label_attr": self.ctx.config.export.target_unit_label_attr,
+                },
             },
             "role": {
                 "name": self.policy.role,

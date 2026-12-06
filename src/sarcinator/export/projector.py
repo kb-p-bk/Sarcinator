@@ -47,11 +47,19 @@ class ExportProjector:
         self.output_dir = (ctx.root / ctx.config.export.output_dir).resolve()
         self.formats = set(ctx.config.export.formats)
 
+    def _sync_config(self) -> None:
+        prev = self.ctx.config
+        cur = self.ctx.refresh_config()
+        if cur is not prev:
+            self.output_dir = (self.ctx.root / cur.export.output_dir).resolve()
+            self.formats = set(cur.export.formats)
+
     def _scopes_by_id(self, conn: Connection) -> dict[str, Scope]:
         return {s.id: s for s in list_scopes(conn)}
 
     def export_scope(self, conn: Connection, scope_ref: str) -> list[Path]:
         """Export a single scope's target MD, bilingual MD, and JSON files."""
+        self._sync_config()
         scope = get_scope(conn, scope_ref)
         units = list_units(conn, scope=scope.id, limit=1_000_000)
         fname = _safe_filename(scope.slug)
@@ -92,6 +100,7 @@ class ExportProjector:
 
     def export_glossary(self, conn: Connection) -> list[Path]:
         """Export glossary.md and json/glossary.json."""
+        self._sync_config()
         terms = list_terms(conn, limit=1_000_000)
         scopes_by_id = self._scopes_by_id(conn)
         written: list[Path] = []
@@ -113,6 +122,7 @@ class ExportProjector:
 
     def export_memory(self, conn: Connection) -> list[Path]:
         """Export summaries.md and json/summaries.json (summaries + entities)."""
+        self._sync_config()
         summaries = list_summaries(conn, limit=1_000_000)
         entities = list_entities(conn, limit=1_000_000)
         states_by_entity = {e.id: list_entity_states(conn, e.id) for e in entities}
@@ -136,6 +146,7 @@ class ExportProjector:
 
     def export_project_meta(self, conn: Connection) -> list[Path]:
         """Export json/project.json metadata snapshot."""
+        self._sync_config()
         if "json" not in self.formats:
             return []
         flags = list_flags(conn)
@@ -150,6 +161,7 @@ class ExportProjector:
 
     def export_all(self, conn: Connection) -> list[Path]:
         """Materialize all scopes, glossary, summaries/entities, and project metadata."""
+        self._sync_config()
         written: list[Path] = []
         for scope in list_scopes(conn):
             written.extend(self.export_scope(conn, scope.id))
@@ -168,6 +180,7 @@ class ExportProjector:
         project_meta: bool = False,
     ) -> list[Path]:
         """Incrementally export touched artifacts when export.mode == 'on_write'."""
+        self._sync_config()
         if self.ctx.config.export.mode != "on_write":
             return []
         written: list[Path] = []

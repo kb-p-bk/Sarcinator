@@ -53,6 +53,24 @@ class ProjectContext:
     config: ProjectConfig
     db_path: Path
     _engine: Engine | None = field(default=None, init=False, repr=False, compare=False)
+    _config_sig: tuple[int, int] = field(default=(0, -1), init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        cfg_path = self.root / CONFIG_FILENAME
+        if cfg_path.is_file():
+            st = cfg_path.stat()
+            self._config_sig = (st.st_mtime_ns, st.st_size)
+
+    def refresh_config(self) -> ProjectConfig:
+        """Reload sarcinator.toml if it changed on disk since open/last refresh."""
+        cfg_path = self.root / CONFIG_FILENAME
+        if cfg_path.is_file():
+            st = cfg_path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+            if sig != self._config_sig:
+                self.config = load_config(self.root)
+                self._config_sig = sig
+        return self.config
 
     @classmethod
     def open(cls, start: Path | str | None = None) -> ProjectContext:
