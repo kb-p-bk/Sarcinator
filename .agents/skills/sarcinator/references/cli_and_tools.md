@@ -1,0 +1,54 @@
+# Sarcinator Tool & CLI Reference
+
+## MCP Tools (Underscore Names)
+
+- **Project & Schema:** `project_info`, `flag_define`, `flag_list`, `attr_define`, `attr_list`
+- **Scopes & Canonical Import:** `scope_upsert`, `scope_list`, `unit_import`
+- **Units, Flags & Revisions:** `unit_get`, `unit_window`, `unit_next`, `unit_list`, `unit_put`, `unit_flag`, `unit_attr`, `unit_history`, `unit_revert`
+- **Summaries & Entities:** `summary_put`, `summary_get`, `summary_list`, `summary_delete`, `entity_put`, `entity_get`, `entity_list`, `entity_state_add`, `entity_state_list`
+- **Glossary & CJK Scanner:** `term_put`, `term_get`, `term_list`, `term_lock`, `term_scan`
+- **Search & Export:** `search_units`, `search_glossary`, `search_summaries`, `export_run`
+
+## Built-in Unit Flags
+
+- **Progress:** `translated`, `reviewed`, `locked`
+- **Attention / Revisit:** `needs_revisit`, `uncertain_term`, `honorific_check`, `style_polish`, `continuity_check`
+- Custom flags can be declared at `init`, in `unit_import` (`flag_definitions`), via `flag_define`, or ad-hoc on `unit_put` / `unit_flag`.
+
+## Common CLI Equivalents
+
+Global flags must precede the subcommand:
+
+```bash
+sarcinator --project <dir> --role <role> --json info
+sarcinator --project <dir> --json unit next --without-flag translated
+sarcinator --project <dir> --json unit window ch01.u0005 --before 5 --after 3
+sarcinator --project <dir> --json unit list --flag needs_revisit
+sarcinator --project <dir> --json unit put ch01.u0005 --target "..." --flag translated --flag needs_revisit
+sarcinator --project <dir> --json unit flag ch01.u0005 --clear needs_revisit --set reviewed
+sarcinator --project <dir> --json term scan --unit ch01.u0005 --before 2 --after 2
+sarcinator --project <dir> --json term scan --text "raw CJK or Latin passage"
+sarcinator --project <dir> --json search units "query" --field source --field target
+sarcinator --project <dir> --json summary put --kind lookahead --scope ch02 --title "Ch 2" --content "..."
+sarcinator --project <dir> --json export --all
+```
+
+## Canonical JSON Import Shape
+
+External parsers feed `unit_import` or `sarcinator import --file <path.json|jsonl>`:
+
+```json
+{
+  "flag_definitions": [{"name": "system_window", "category": "custom"}],
+  "attr_definitions": [{"name": "speaker", "target_kind": "unit", "value_type": "string"}],
+  "scope": {"slug": "ch01", "title": "Chapter 1", "kind": "chapter", "seq": 1},
+  "units": [
+    {
+      "seq": 1,
+      "source_text": "...",
+      "attributes": {"speaker": "Narrator"},
+      "flags": ["system_window"]
+    }
+  ]
+}
+```

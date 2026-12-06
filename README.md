@@ -178,6 +178,10 @@ For clients that connect over HTTP instead of `stdio`:
 sarcinator --project ./my_novel --role editor mcp --transport streamable-http --host 127.0.0.1 --port 8000
 ```
 
+### Agent Skill (`SKILL.md`)
+
+A workspace skill is included at `.agents/skills/sarcinator/SKILL.md` (with detailed CLI/tool examples in `.agents/skills/sarcinator/references/cli_and_tools.md`) to guide agents on composing `unit_window`, `term_scan`, `summary_put`, and revisit flags across both MCP and CLI modes.
+
 ## Optional API-Key Runner & Semantic Search
 
 If you prefer running an agent directly with an API key (instead of via Antigravity/Kiro/MCP), use `sarcinator ... run`. By default (`--provider auto`), Sarcinator uses `litellm` when the optional `[llm]` extra is installed (supporting OpenAI, Anthropic, Gemini, OpenRouter, Ollama, Bedrock, etc. via standard LiteLLM model names), and falls back to a zero-dependency OpenAI-compatible HTTP client (`--provider openai-compat`) otherwise:
