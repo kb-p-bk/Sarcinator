@@ -20,7 +20,7 @@
 Global flags must precede the subcommand:
 
 ```bash
-sarcinator --project <dir> --role <role> --json resume --scope ch01 --compact
+sarcinator --project <dir> --role <role> --json resume --scope ch01 --compact [--no-recent] [--no-flagged] [--no-next-window]
 sarcinator --project <dir> --role <role> --json info
 sarcinator --project <dir> --json unit next --without-flag translated
 sarcinator --project <dir> --json unit window ch01.u0005 --before 5 --after 3 --compact --field id,target_text
@@ -28,8 +28,8 @@ sarcinator --project <dir> --json unit list --flag needs_revisit --compact --pag
 sarcinator --project <dir> --json unit list --order-by updated_at_desc --limit 10 --compact
 sarcinator --project <dir> --json unit recent-revisions --limit 10
 sarcinator --project <dir> --json unit put ch01.u0005 --target "..." --flag translated --flag needs_revisit --compact
-sarcinator --project <dir> --json unit put-batch --file ./batch_updates.json
-sarcinator --project <dir> --json term put-batch --file ./batch_terms.json
+sarcinator --project <dir> --json unit put-batch --file ./batch_updates.json   # pass --full to disable compact return
+sarcinator --project <dir> --json term put-batch --file ./batch_terms.json     # pass --full to disable compact return
 sarcinator --project <dir> --json unit flag ch01.u0005 --clear needs_revisit --set reviewed
 sarcinator --project <dir> --json term scan --unit ch01.u0005 --before 2 --after 2 --compact
 sarcinator --project <dir> --json term scan --text "raw CJK or Latin passage"
@@ -44,6 +44,12 @@ For inflected languages (Latin, Greek, etc.), `term_put(..., aliases=[...])` sup
 - **Stem wildcards (`*`):** `"consul*"` matches `consul`, `consulis`, `consulem`, `consulibus`; multi-word `"re* public*"` matches `res publica`, `rei publicae`, `rem publicam`, `re publica`.
 - **Regex (`re:...`):** `"re:pontif(?:ex|ic\\w*)"` for irregular stems.
 - Spaced scripts (including diacritics) automatically enforce Unicode word boundaries so `res` will not match inside `praesertim` or `oratores`.
+
+### Export Configuration (`sarcinator.toml` `[export]`)
+- `mode = "on_write" | "manual"`
+- `include_notes_in_target = true|false` (renders `unit.notes` as `> ` blockquotes in `exports/target/<scope>.md`)
+- `include_flag_notes_in_target = true|false` and `include_flag_notes_in_bilingual = true|false` (surface non-empty flag notes such as `source_typo` / `textual_crux` without duplicating into `unit.notes`; `sarcinator.toml` edits hot-reload automatically on export or `project_info`)
+- `target_unit_label_attr = "<attr>"` (renders section/unit headings in target exports)
 
 ## Canonical JSON Import Shape
 

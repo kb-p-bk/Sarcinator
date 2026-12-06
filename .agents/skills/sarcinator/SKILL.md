@@ -36,7 +36,7 @@ See [cli_and_tools.md](./references/cli_and_tools.md) for the complete tool and 
 4. Check existing recaps, handoff notes, and look-ahead summaries (`summary_list`) or search prior occurrences (`search_units`, `search_glossary`).
 5. Write translations or notes:
    - Single unit: `unit_put(..., compact=True)` (returns concise `{id, seq, status, flags}`).
-   - Multi-unit batch (notes pass, bulk edits): `unit_put_batch(updates=[...])` executes all updates in one transaction and triggers a single `on_write` export.
+   - Multi-unit / multi-term batches: `unit_put_batch(updates=[...])` and `term_put_batch(terms=[...])` execute all non-empty updates in one transaction and trigger a single `on_write` export.
    - Set `set_flags=["translated"]` once translated.
    - Add attention flags such as `needs_revisit`, `uncertain_term`, `honorific_check`, `style_polish`, `continuity_check`, `source_typo`, or custom flags (with optional `{"flag_name": {"note": "..."}}`) whenever something needs a second pass.
    - For large lists (e.g. a 70-unit notes pass), pass `compact=True` (which also minifies JSON output), optional `fields=[...]` (e.g. `["id", "seq", "target_text", "attributes"]`), and paginate in small batches (`limit=20` or `limit=10`, with `offset=0, 20, 40, ...`) using `has_more` / `total_matching` so tool responses stay inline.
@@ -49,9 +49,10 @@ See [cli_and_tools.md](./references/cli_and_tools.md) for the complete tool and 
 - Use `unit_history` and `unit_revert` if an edit needs to be rolled back.
 
 ### 4. Memory-Only / Zero-Ingestion Mode
-- You do **not** need to ingest units first. `summary_put`, `entity_put`, `term_put`, `term_scan(text=...)`, `search_glossary`, and `search_summaries` all work with zero ingested units and auto-export `exports/glossary.md`, `exports/summaries.md`, and `exports/json/`.
+- You do **not** need to ingest units first. `summary_put`, `entity_put`, `term_put`, `term_put_batch`, `term_scan(text=...)`, `search_glossary`, and `search_summaries` all work with zero ingested units and auto-export `exports/glossary.md`, `exports/summaries.md`, and `exports/json/`.
 
-## Verification
+## Verification & Export Config
 
-- Check project status, counts by status/flag, and active role permissions with `project_info` (CLI: `sarcinator --json info`).
+- Check project status, counts by status/flag, active `[export]` settings (`project.export`), and role permissions with `project_info` (CLI: `sarcinator --json info`).
 - Confirm materialized outputs in `exports/` (`target/`, `bilingual/`, `glossary.md`, `summaries.md`, `json/`), or trigger a full sync with `export_run(all_items=True)`.
+- Optional `[export]` flags in `sarcinator.toml` (`include_notes_in_target`, `include_flag_notes_in_target`, `include_flag_notes_in_bilingual`, `target_unit_label_attr`) hot-reload automatically whenever `sarcinator.toml` changes on disk.
