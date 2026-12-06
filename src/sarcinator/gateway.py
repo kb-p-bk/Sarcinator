@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import is_dataclass, fields
+from dataclasses import fields, is_dataclass
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import Connection, func, select
+
 from sarcinator.config import ProjectContext
+from sarcinator.db.tables import entities, glossary_terms, summaries, unit_flags, units
 from sarcinator.errors import PermissionDeniedError
 from sarcinator.export import ExportProjector
 from sarcinator.models import AttrDefinition, FlagDefinition
@@ -85,7 +87,7 @@ class WorkbenchGateway:
         self.projector = ExportProjector(ctx)
 
     @contextmanager
-    def _conn(self) -> Iterator[sqlite3.Connection]:
+    def _conn(self) -> Iterator[Connection]:
         conn = self.ctx.connect()
         try:
             yield conn
@@ -114,16 +116,26 @@ class WorkbenchGateway:
             scopes = list_scopes(conn)
             flags = list_flags(conn)
             attrs = list_attrs(conn)
-            total_units = int(conn.execute("SELECT COUNT(*) FROM units").fetchone()[0])
+            total_units = int(conn.execute(select(func.count()).select_from(units)).scalar_one())
             status_rows = conn.execute(
-                "SELECT status, COUNT(*) AS cnt FROM units GROUP BY status ORDER BY status"
-            ).fetchall()
+                select(units.c.status, func.count().label("cnt"))
+                .group_by(units.c.status)
+                .order_by(units.c.status)
+            ).mappings().fetchall()
             flag_rows = conn.execute(
-                "SELECT flag_name, COUNT(*) AS cnt FROM unit_flags GROUP BY flag_name ORDER BY flag_name"
-            ).fetchall()
-            summary_count = int(conn.execute("SELECT COUNT(*) FROM summaries").fetchone()[0])
-            entity_count = int(conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0])
-            term_count = int(conn.execute("SELECT COUNT(*) FROM glossary_terms").fetchone()[0])
+                select(unit_flags.c.flag_name, func.count().label("cnt"))
+                .group_by(unit_flags.c.flag_name)
+                .order_by(unit_flags.c.flag_name)
+            ).mappings().fetchall()
+            summary_count = int(
+                conn.execute(select(func.count()).select_from(summaries)).scalar_one()
+            )
+            entity_count = int(
+                conn.execute(select(func.count()).select_from(entities)).scalar_one()
+            )
+            term_count = int(
+                conn.execute(select(func.count()).select_from(glossary_terms)).scalar_one()
+            )
         return {
             "project": {
                 "root": str(self.ctx.root),
@@ -233,12 +245,10 @@ class WorkbenchGateway:
 
             scope_ids: set[str] = set()
             if res.unit_ids:
-                placeholders = ", ".join("?" for _ in res.unit_ids)
-                rows = conn.execute(
-                    f"SELECT DISTINCT scope_id FROM units WHERE id IN ({placeholders})",
-                    res.unit_ids,
-                ).fetchall()
-                scope_ids = {str(r["scope_id"]) for r in rows}
+                scope_rows = conn.execute(
+                    select(units.c.scope_id).distinct().where(units.c.id.in_(res.unit_ids))
+                ).scalars().all()
+                scope_ids = {str(sid) for sid in scope_rows}
             elif res.scopes_created or res.scopes_updated:
                 scope_ids = {s.id for s in list_scopes(conn)}
             self.projector.maybe_auto_export(conn, scope_ids=scope_ids, project_meta=True)

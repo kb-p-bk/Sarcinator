@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 import uuid
 from typing import Any
 
+from sqlalchemy import Connection, and_, case, insert, or_, select, update
+
 from sarcinator.db import transaction
+from sarcinator.db.tables import glossary_terms
 from sarcinator.errors import NotFoundError, PermissionDeniedError, ValidationError
 from sarcinator.models import Entity, GlossaryTerm
 from sarcinator.services._shared import resolve_scope_id, utc_now
@@ -18,11 +20,12 @@ from sarcinator.services.units import get_unit_window
 _ASCII_WORD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_ \-'’]*[A-Za-z0-9]$|^[A-Za-z0-9]$")
 
 
-def _row_to_term(row: sqlite3.Row) -> GlossaryTerm:
+def row_to_term(row: Any) -> GlossaryTerm:
+    """Convert a glossary_terms mapping row into a GlossaryTerm model."""
     return GlossaryTerm(
         id=str(row["id"]),
         source_term=str(row["source_term"]),
-        aliases=json.loads(row["aliases_json"]),
+        aliases=json.loads(str(row["aliases_json"])),
         target_term=str(row["target_term"]),
         category=str(row["category"]),
         usage_notes=str(row["usage_notes"]),
@@ -35,7 +38,7 @@ def _row_to_term(row: sqlite3.Row) -> GlossaryTerm:
 
 
 def put_term(
-    conn: sqlite3.Connection,
+    conn: Connection,
     *,
     source_term: str,
     target_term: str = "",
@@ -58,18 +61,20 @@ def put_term(
         scope_id = resolve_scope_id(conn, scope)
         if term_id:
             tid = str(term_id).strip()
-            existing = conn.execute("SELECT * FROM glossary_terms WHERE id = ?", (tid,)).fetchone()
+            existing = conn.execute(
+                select(glossary_terms).where(glossary_terms.c.id == tid)
+            ).mappings().fetchone()
         else:
-            if scope_id is None:
-                existing = conn.execute(
-                    "SELECT * FROM glossary_terms WHERE source_term = ? AND scope_id IS NULL",
-                    (clean_source,),
-                ).fetchone()
-            else:
-                existing = conn.execute(
-                    "SELECT * FROM glossary_terms WHERE source_term = ? AND scope_id = ?",
-                    (clean_source, scope_id),
-                ).fetchone()
+            scope_cond = (
+                glossary_terms.c.scope_id.is_(None)
+                if scope_id is None
+                else glossary_terms.c.scope_id == scope_id
+            )
+            existing = conn.execute(
+                select(glossary_terms).where(
+                    glossary_terms.c.source_term == clean_source, scope_cond
+                )
+            ).mappings().fetchone()
             tid = str(existing["id"]) if existing is not None else f"trm_{uuid.uuid4().hex[:12]}"
 
         if existing is not None and bool(existing["locked"]) and not force_locked:
@@ -79,7 +84,7 @@ def put_term(
 
         clean_aliases = [str(a).strip() for a in (aliases or []) if str(a).strip()]
         if existing is not None and aliases is None:
-            clean_aliases = json.loads(existing["aliases_json"])
+            clean_aliases = json.loads(str(existing["aliases_json"]))
         aliases_text = " | ".join(clean_aliases)
 
         final_target = (
@@ -95,57 +100,44 @@ def put_term(
 
         if existing is None:
             conn.execute(
-                """
-                INSERT INTO glossary_terms (
-                    id, source_term, aliases_json, aliases_text, target_term, category,
-                    usage_notes, case_sensitive, locked, scope_id, created_at, updated_at
+                insert(glossary_terms).values(
+                    id=tid,
+                    source_term=clean_source,
+                    aliases_json=json.dumps(clean_aliases, ensure_ascii=False),
+                    aliases_text=aliases_text,
+                    target_term=final_target,
+                    category=category.strip() or "general",
+                    usage_notes=final_notes,
+                    case_sensitive=1 if case_sensitive else 0,
+                    locked=1 if locked else 0,
+                    scope_id=scope_id,
+                    created_at=now,
+                    updated_at=now,
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    tid,
-                    clean_source,
-                    json.dumps(clean_aliases, ensure_ascii=False),
-                    aliases_text,
-                    final_target,
-                    category.strip() or "general",
-                    final_notes,
-                    1 if case_sensitive else 0,
-                    1 if locked else 0,
-                    scope_id,
-                    now,
-                    now,
-                ),
             )
         else:
             conn.execute(
-                """
-                UPDATE glossary_terms
-                SET source_term = ?, aliases_json = ?, aliases_text = ?, target_term = ?,
-                    category = ?, usage_notes = ?, case_sensitive = ?, locked = ?,
-                    scope_id = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    clean_source,
-                    json.dumps(clean_aliases, ensure_ascii=False),
-                    aliases_text,
-                    final_target,
-                    category.strip() or str(existing["category"]),
-                    final_notes,
-                    1 if case_sensitive else 0,
-                    1 if locked else 0,
-                    scope_id,
-                    now,
-                    tid,
-                ),
+                update(glossary_terms)
+                .where(glossary_terms.c.id == tid)
+                .values(
+                    source_term=clean_source,
+                    aliases_json=json.dumps(clean_aliases, ensure_ascii=False),
+                    aliases_text=aliases_text,
+                    target_term=final_target,
+                    category=category.strip() or str(existing["category"]),
+                    usage_notes=final_notes,
+                    case_sensitive=1 if case_sensitive else 0,
+                    locked=1 if locked else 0,
+                    scope_id=scope_id,
+                    updated_at=now,
+                )
             )
 
     return get_term(conn, tid)
 
 
 def get_term(
-    conn: sqlite3.Connection,
+    conn: Connection,
     term_id_or_source: str,
     *,
     scope: str | None = None,
@@ -153,32 +145,44 @@ def get_term(
     """Fetch a glossary term by ID or source_term (preferring scope match over global)."""
     scope_id = resolve_scope_id(conn, scope)
     if scope_id is not None:
-        row = conn.execute(
-            """
-            SELECT * FROM glossary_terms
-            WHERE id = ? OR (source_term = ? AND (scope_id = ? OR scope_id IS NULL))
-            ORDER BY CASE WHEN scope_id = ? THEN 0 ELSE 1 END
-            LIMIT 1
-            """,
-            (term_id_or_source, term_id_or_source, scope_id, scope_id),
-        ).fetchone()
+        stmt = (
+            select(glossary_terms)
+            .where(
+                or_(
+                    glossary_terms.c.id == term_id_or_source,
+                    and_(
+                        glossary_terms.c.source_term == term_id_or_source,
+                        or_(
+                            glossary_terms.c.scope_id == scope_id,
+                            glossary_terms.c.scope_id.is_(None),
+                        ),
+                    ),
+                )
+            )
+            .order_by(case((glossary_terms.c.scope_id == scope_id, 0), else_=1))
+            .limit(1)
+        )
     else:
-        row = conn.execute(
-            """
-            SELECT * FROM glossary_terms
-            WHERE id = ? OR source_term = ?
-            ORDER BY CASE WHEN scope_id IS NULL THEN 0 ELSE 1 END
-            LIMIT 1
-            """,
-            (term_id_or_source, term_id_or_source),
-        ).fetchone()
+        stmt = (
+            select(glossary_terms)
+            .where(
+                or_(
+                    glossary_terms.c.id == term_id_or_source,
+                    glossary_terms.c.source_term == term_id_or_source,
+                )
+            )
+            .order_by(case((glossary_terms.c.scope_id.is_(None), 0), else_=1))
+            .limit(1)
+        )
+
+    row = conn.execute(stmt).mappings().fetchone()
     if row is None:
         raise NotFoundError(f"Glossary term not found: {term_id_or_source!r}")
-    return _row_to_term(row)
+    return row_to_term(row)
 
 
 def list_terms(
-    conn: sqlite3.Connection,
+    conn: Connection,
     *,
     category: str | None = None,
     scope: str | None = None,
@@ -187,34 +191,31 @@ def list_terms(
     limit: int = 500,
 ) -> list[GlossaryTerm]:
     """List glossary terms with optional category, scope, and lock filters."""
-    clauses: list[str] = []
-    params: list[Any] = []
+    stmt = select(glossary_terms)
     if category is not None:
-        clauses.append("category = ?")
-        params.append(category)
+        stmt = stmt.where(glossary_terms.c.category == category)
     if scope is not None:
         scope_id = resolve_scope_id(conn, scope)
         if include_global_with_scope:
-            clauses.append("(scope_id = ? OR scope_id IS NULL)")
-            params.append(scope_id)
+            stmt = stmt.where(
+                or_(
+                    glossary_terms.c.scope_id == scope_id,
+                    glossary_terms.c.scope_id.is_(None),
+                )
+            )
         else:
-            clauses.append("scope_id = ?")
-            params.append(scope_id)
+            stmt = stmt.where(glossary_terms.c.scope_id == scope_id)
     if locked is not None:
-        clauses.append("locked = ?")
-        params.append(1 if locked else 0)
+        stmt = stmt.where(glossary_terms.c.locked == (1 if locked else 0))
 
-    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    params.append(int(limit))
     rows = conn.execute(
-        f"SELECT * FROM glossary_terms {where_sql} ORDER BY source_term ASC LIMIT ?",
-        params,
-    ).fetchall()
-    return [_row_to_term(r) for r in rows]
+        stmt.order_by(glossary_terms.c.source_term.asc()).limit(int(limit))
+    ).mappings().fetchall()
+    return [row_to_term(r) for r in rows]
 
 
 def lock_term(
-    conn: sqlite3.Connection,
+    conn: Connection,
     term_id_or_source: str,
     *,
     locked: bool = True,
@@ -225,8 +226,9 @@ def lock_term(
     now = utc_now()
     with transaction(conn):
         conn.execute(
-            "UPDATE glossary_terms SET locked = ?, updated_at = ? WHERE id = ?",
-            (1 if locked else 0, now, term.id),
+            update(glossary_terms)
+            .where(glossary_terms.c.id == term.id)
+            .values(locked=1 if locked else 0, updated_at=now)
         )
     return get_term(conn, term.id)
 
@@ -240,7 +242,6 @@ def _find_spans(haystack: str, needle: str, *, case_sensitive: bool) -> list[tup
         pattern = rf"(?<![A-Za-z0-9_]){re.escape(needle)}(?![A-Za-z0-9_])"
         return [(m.start(), m.end()) for m in re.finditer(pattern, haystack, flags=flags)]
 
-    # Non-ASCII / CJK / mixed symbol substring matching
     src = haystack if case_sensitive else haystack.casefold()
     sub = needle if case_sensitive else needle.casefold()
     spans: list[tuple[int, int]] = []
@@ -259,12 +260,7 @@ def _longest_match_scan(
     haystack: str,
     candidates: list[tuple[str, str, bool, Any]],
 ) -> list[dict[str, Any]]:
-    """
-    Scan haystack using longest-first surface matching.
-
-    candidates: list of (item_id, surface_form, case_sensitive, payload_obj)
-    """
-    # Sort longest surface forms first so e.g. "魔法学院" claims its span before "魔法".
+    """Scan haystack using longest-first surface matching."""
     ordered = sorted(candidates, key=lambda c: len(c[1]), reverse=True)
     occupied: list[tuple[int, int]] = []
     hits_by_id: dict[str, dict[str, Any]] = {}
@@ -294,7 +290,7 @@ def _longest_match_scan(
 
 
 def scan_terms(
-    conn: sqlite3.Connection,
+    conn: Connection,
     *,
     text: str | None = None,
     unit_id: str | None = None,
@@ -303,11 +299,7 @@ def scan_terms(
     scope: str | None = None,
     include_entities: bool = True,
 ) -> dict[str, Any]:
-    """
-    Scan raw text or a unit/window for matching glossary terms and entities.
-
-    Works with raw text directly (no ingested units required) or via unit_id.
-    """
+    """Scan raw text or a unit/window for matching glossary terms and entities."""
     if text is None and unit_id is None:
         raise ValidationError("Either 'text' or 'unit_id' must be provided to scan_terms")
 
@@ -322,7 +314,6 @@ def scan_terms(
             active_scope = win.center.scope_id
 
     terms = list_terms(conn, scope=active_scope, include_global_with_scope=True, limit=10_000)
-    # Prefer scope-specific definitions over global when source_term collides.
     term_candidates: list[tuple[str, str, bool, GlossaryTerm]] = []
     for t in terms:
         for form in (t.source_term, *t.aliases):
@@ -333,9 +324,9 @@ def scan_terms(
 
     entity_hits: list[dict[str, Any]] = []
     if include_entities:
-        entities = list_entities(conn, limit=10_000)
+        entities_list = list_entities(conn, limit=10_000)
         ent_candidates: list[tuple[str, str, bool, Entity]] = []
-        for ent in entities:
+        for ent in entities_list:
             for form in (ent.canonical_name, *ent.aliases):
                 if form:
                     ent_candidates.append((ent.id, form, False, ent))

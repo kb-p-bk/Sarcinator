@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
-import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+
+from sqlalchemy import Connection, Engine
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from sarcinator.config.defaults import (
     CONFIG_FILENAME,
@@ -16,7 +18,8 @@ from sarcinator.config.defaults import (
     STATE_DIRNAME,
 )
 from sarcinator.config.toml_io import dump_config_toml, load_config
-from sarcinator.db import migrate, open_db, transaction
+from sarcinator.db import create_db_engine, migrate, transaction
+from sarcinator.db.tables import attr_definitions, flag_definitions, project_meta
 from sarcinator.errors import (
     ProjectAlreadyExistsError,
     ProjectNotFoundError,
@@ -49,6 +52,7 @@ class ProjectContext:
     root: Path
     config: ProjectConfig
     db_path: Path
+    _engine: Engine | None = field(default=None, init=False, repr=False, compare=False)
 
     @classmethod
     def open(cls, start: Path | str | None = None) -> ProjectContext:
@@ -60,9 +64,15 @@ class ProjectContext:
             raise ProjectNotFoundError(f"Missing database at {db_path}")
         return cls(root=root, config=config, db_path=db_path)
 
-    def connect(self) -> sqlite3.Connection:
-        """Open a configured SQLite connection to this project's database."""
-        conn = open_db(self.db_path)
+    def engine(self) -> Engine:
+        """Return the SQLAlchemy Engine for this workspace."""
+        if self._engine is None:
+            self._engine = create_db_engine(self.db_path)
+        return self._engine
+
+    def connect(self) -> Connection:
+        """Open a configured SQLAlchemy Connection to this project's database."""
+        conn = self.engine().connect()
         migrate(conn)
         return conn
 
@@ -122,9 +132,8 @@ def init_project(
     (project_root / config.export.output_dir).mkdir(parents=True, exist_ok=True)
     cfg_path.write_text(dump_config_toml(config), encoding="utf-8")
 
-    conn = open_db(db_path)
-    try:
-        migrate(conn)
+    ctx = ProjectContext(root=project_root, config=config, db_path=db_path)
+    with ctx.connect() as conn:
         now = _utc_now()
         with transaction(conn):
             meta = {
@@ -133,59 +142,62 @@ def init_project(
                 "target_lang": config.target_lang,
             }
             for key, val in meta.items():
-                conn.execute(
-                    """
-                    INSERT INTO project_meta (key, value_json, updated_at)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT(key) DO UPDATE SET
-                        value_json = excluded.value_json,
-                        updated_at = excluded.updated_at
-                    """,
-                    (key, json.dumps(val, ensure_ascii=False), now),
+                stmt = sqlite_insert(project_meta).values(
+                    key=key,
+                    value_json=json.dumps(val, ensure_ascii=False),
+                    updated_at=now,
                 )
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=[project_meta.c.key],
+                    set_={
+                        "value_json": stmt.excluded.value_json,
+                        "updated_at": stmt.excluded.updated_at,
+                    },
+                )
+                conn.execute(stmt)
 
             for fl in flags:
-                conn.execute(
-                    """
-                    INSERT INTO flag_definitions (name, description, value_type, allowed_values_json, category, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(name) DO UPDATE SET
-                        description = excluded.description,
-                        value_type = excluded.value_type,
-                        allowed_values_json = excluded.allowed_values_json,
-                        category = excluded.category
-                    """,
-                    (
-                        fl.name,
-                        fl.description,
-                        fl.value_type,
-                        json.dumps(fl.allowed_values, ensure_ascii=False),
-                        fl.category,
-                        now,
-                    ),
+                stmt = sqlite_insert(flag_definitions).values(
+                    name=fl.name,
+                    description=fl.description,
+                    value_type=fl.value_type,
+                    allowed_values_json=json.dumps(fl.allowed_values, ensure_ascii=False),
+                    category=fl.category,
+                    created_at=now,
                 )
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=[flag_definitions.c.name],
+                    set_={
+                        "description": stmt.excluded.description,
+                        "value_type": stmt.excluded.value_type,
+                        "allowed_values_json": stmt.excluded.allowed_values_json,
+                        "category": stmt.excluded.category,
+                    },
+                )
+                conn.execute(stmt)
 
             for attr in attrs:
-                conn.execute(
-                    """
-                    INSERT INTO attr_definitions (name, target_kind, value_type, description, default_json, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(name) DO UPDATE SET
-                        target_kind = excluded.target_kind,
-                        value_type = excluded.value_type,
-                        description = excluded.description,
-                        default_json = excluded.default_json
-                    """,
-                    (
-                        attr.name,
-                        attr.target_kind,
-                        attr.value_type,
-                        attr.description,
-                        None if attr.default is None else json.dumps(attr.default, ensure_ascii=False),
-                        now,
+                stmt = sqlite_insert(attr_definitions).values(
+                    name=attr.name,
+                    target_kind=attr.target_kind,
+                    value_type=attr.value_type,
+                    description=attr.description,
+                    default_json=(
+                        None
+                        if attr.default is None
+                        else json.dumps(attr.default, ensure_ascii=False)
                     ),
+                    created_at=now,
                 )
-    finally:
-        conn.close()
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=[attr_definitions.c.name],
+                    set_={
+                        "target_kind": stmt.excluded.target_kind,
+                        "value_type": stmt.excluded.value_type,
+                        "description": stmt.excluded.description,
+                        "default_json": stmt.excluded.default_json,
+                    },
+                )
+                conn.execute(stmt)
 
-    return ProjectContext(root=project_root, config=config, db_path=db_path)
+    return ctx

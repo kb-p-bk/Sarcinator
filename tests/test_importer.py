@@ -12,11 +12,14 @@ from sarcinator.errors import ConflictError, ValidationError
 from sarcinator.models import AttrDefinition
 from sarcinator.services import (
     get_scope,
+    get_unit,
+    get_unit_history,
     import_bundle,
     import_json_file,
     import_jsonl,
     list_flags,
     list_scopes,
+    list_units,
     upsert_scope,
 )
 
@@ -77,12 +80,12 @@ def test_canonical_import_flags_attrs_and_hierarchy(tmp_path: Path) -> None:
         assert ch01.parent_id == "arc1"
         assert ch01.attributes["arc_name"] == "Prologue"
 
-        u1 = conn.execute("SELECT * FROM units WHERE id = 'ch01.u0001'").fetchone()
-        assert u1["status"] == "untranslated"
-        assert json.loads(u1["attributes_json"]) == {"pov": "third_person", "speaker": "Demon Lord"}
+        u1 = get_unit(conn, "ch01.u0001")
+        assert u1.status == "untranslated"
+        assert u1.attributes == {"pov": "third_person", "speaker": "Demon Lord"}
 
-        u2 = conn.execute("SELECT * FROM units WHERE id = 'ch01.u0002'").fetchone()
-        assert u2["status"] == "draft"
+        u2 = get_unit(conn, "ch01.u0002")
+        assert u2.status == "draft"
 
         flags = {f.name for f in list_flags(conn)}
         assert {"register", "ad_hoc_flag"}.issubset(flags)
@@ -149,14 +152,12 @@ def test_import_conflict_modes_and_revisions(tmp_path: Path) -> None:
             overwrite_target=False,
         )
         assert updated.units_updated == 1
-        row = conn.execute("SELECT * FROM units WHERE id = 'ch01.u0001'").fetchone()
-        assert row["source_text"] == "修正された文"
-        assert row["target_text"] == "Draft 1"
+        row = get_unit(conn, "ch01.u0001")
+        assert row.source_text == "修正された文"
+        assert row.target_text == "Draft 1"
 
-        revs = conn.execute(
-            "SELECT field, old_value, new_value FROM unit_revisions WHERE unit_id = 'ch01.u0001'"
-        ).fetchall()
-        assert [(r["field"], r["old_value"], r["new_value"]) for r in revs] == [
+        revs = get_unit_history(conn, "ch01.u0001")
+        assert [(r.field, r.old_value, r.new_value) for r in revs] == [
             ("source_text", "元の文", "修正された文")
         ]
 
@@ -188,7 +189,5 @@ def test_import_jsonl_and_json_file(tmp_path: Path) -> None:
             on_conflict="update",
         )
         assert res2.units_inserted == 1
-        ep02_units = conn.execute(
-            "SELECT id, seq FROM units WHERE scope_id = 'ep02' ORDER BY seq"
-        ).fetchall()
-        assert [(r["id"], r["seq"]) for r in ep02_units] == [("ep02.u0001", 1), ("ep02.u0002", 2)]
+        ep02_units = list_units(conn, scope="ep02")
+        assert [(u.id, u.seq) for u in ep02_units] == [("ep02.u0001", 1), ("ep02.u0002", 2)]

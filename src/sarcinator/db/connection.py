@@ -1,38 +1,78 @@
-"""SQLite connection and transaction management."""
+"""SQLAlchemy Core engine, SQLite PRAGMA setup, and transaction management."""
 
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
+
+from sqlalchemy import Connection, Engine, create_engine, event
+from sqlalchemy.pool import NullPool, StaticPool
 
 
-def open_db(db_path: Path | str) -> sqlite3.Connection:
-    """Open a SQLite connection configured for Sarcinator workloads."""
-    path = Path(db_path)
-    if str(db_path) != ":memory:":
-        path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA busy_timeout = 5000;")
-    if str(db_path) != ":memory:":
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA synchronous = NORMAL;")
-    return conn
+def _configure_sqlite_connection(is_memory: bool) -> Any:
+    def _on_connect(dbapi_conn: Any, _record: Any) -> None:
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA foreign_keys = ON;")
+        cursor.execute("PRAGMA busy_timeout = 5000;")
+        if not is_memory:
+            cursor.execute("PRAGMA journal_mode = WAL;")
+            cursor.execute("PRAGMA synchronous = NORMAL;")
+        cursor.close()
+
+    return _on_connect
+
+
+def create_db_engine(db_path: Path | str) -> Engine:
+    """Create a SQLAlchemy Engine configured for Sarcinator SQLite workloads."""
+    is_memory = str(db_path) == ":memory:"
+    if is_memory:
+        engine = create_engine(
+            "sqlite:///:memory:",
+            poolclass=StaticPool,
+            connect_args={"check_same_thread": False},
+        )
+    else:
+        resolved = Path(db_path).resolve()
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        engine = create_engine(
+            f"sqlite:///{resolved.as_posix()}",
+            poolclass=NullPool,
+            connect_args={"check_same_thread": False},
+        )
+    event.listen(engine, "connect", _configure_sqlite_connection(is_memory))
+    return engine
+
+
+def open_db(db_path: Path | str) -> Connection:
+    """Open a configured SQLAlchemy Connection for the target SQLite database."""
+    return create_db_engine(db_path).connect()
 
 
 @contextmanager
-def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """Run a block inside a SQLite transaction, committing or rolling back cleanly."""
-    if conn.in_transaction:
-        yield conn
-        return
+def transaction(conn: Connection) -> Iterator[Connection]:
+    """
+    Run a block inside a committed transaction (supporting nested SAVEPOINTs).
+
+    Handles SQLAlchemy 2.0 autobegin transparently so an earlier SELECT on `conn`
+    never prevents an outer `with transaction(conn):` block from committing.
+    """
+    depth = int(conn.info.get("_tx_depth", 0))
+    conn.info["_tx_depth"] = depth + 1
     try:
-        conn.execute("BEGIN;")
-        yield conn
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
+        if depth > 0:
+            with conn.begin_nested():
+                yield conn
+        elif conn.in_transaction():
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+        else:
+            with conn.begin():
+                yield conn
+    finally:
+        conn.info["_tx_depth"] = depth

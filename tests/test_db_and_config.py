@@ -5,9 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from sqlalchemy import delete, text, update
 
 from sarcinator.config import ProjectContext, init_project
 from sarcinator.db import CURRENT_SCHEMA_VERSION, migrate
+from sarcinator.db.tables import units
 from sarcinator.errors import ProjectAlreadyExistsError, ProjectNotFoundError
 from sarcinator.models import AttrDefinition, FlagDefinition
 from sarcinator.services import import_bundle, list_attrs, list_flags
@@ -92,41 +94,49 @@ def test_dual_fts5_triggers_sync_cjk_and_latin(tmp_path: Path) -> None:
 
         # CJK substring search via trigram (>= 3 chars)
         cjk_hits = conn.execute(
-            """
-            SELECT u.id FROM units_fts_trigram f
-            JOIN units u ON u.rowid = f.rowid
-            WHERE units_fts_trigram MATCH '魔法学院'
-            """
-        ).fetchall()
+            text(
+                """
+                SELECT u.id FROM units_fts_trigram f
+                JOIN units u ON u.rowid = f.rowid
+                WHERE units_fts_trigram MATCH '魔法学院'
+                """
+            )
+        ).mappings().fetchall()
         assert [r["id"] for r in cjk_hits] == ["ch01.u0001"]
 
         # English word search via unicode61
         en_hits = conn.execute(
-            """
-            SELECT u.id FROM units_fts_word f
-            JOIN units u ON u.rowid = f.rowid
-            WHERE units_fts_word MATCH 'Academy'
-            """
-        ).fetchall()
+            text(
+                """
+                SELECT u.id FROM units_fts_word f
+                JOIN units u ON u.rowid = f.rowid
+                WHERE units_fts_word MATCH 'Academy'
+                """
+            )
+        ).mappings().fetchall()
         assert [r["id"] for r in en_hits] == ["ch01.u0001"]
 
         # Update unit and verify FTS triggers refresh old & new tokens
         conn.execute(
-            "UPDATE units SET source_text = ?, target_text = ? WHERE id = ?",
-            ("錬金術工房の扉を開けた。", "He opened the door of the Alchemy Workshop.", "ch01.u0001"),
+            update(units)
+            .where(units.c.id == "ch01.u0001")
+            .values(
+                source_text="錬金術工房の扉を開けた。",
+                target_text="He opened the door of the Alchemy Workshop.",
+            )
         )
         conn.commit()
 
         assert (
             conn.execute(
-                "SELECT rowid FROM units_fts_trigram WHERE units_fts_trigram MATCH '魔法学院'"
+                text("SELECT rowid FROM units_fts_trigram WHERE units_fts_trigram MATCH '魔法学院'")
             ).fetchall()
             == []
         )
         assert (
             len(
                 conn.execute(
-                    "SELECT rowid FROM units_fts_trigram WHERE units_fts_trigram MATCH '錬金術'"
+                    text("SELECT rowid FROM units_fts_trigram WHERE units_fts_trigram MATCH '錬金術'")
                 ).fetchall()
             )
             == 1
@@ -134,18 +144,18 @@ def test_dual_fts5_triggers_sync_cjk_and_latin(tmp_path: Path) -> None:
         assert (
             len(
                 conn.execute(
-                    "SELECT rowid FROM units_fts_word WHERE units_fts_word MATCH 'Alchemy'"
+                    text("SELECT rowid FROM units_fts_word WHERE units_fts_word MATCH 'Alchemy'")
                 ).fetchall()
             )
             == 1
         )
 
         # Delete unit and verify FTS index cleanup
-        conn.execute("DELETE FROM units WHERE id = ?", ("ch01.u0001",))
+        conn.execute(delete(units).where(units.c.id == "ch01.u0001"))
         conn.commit()
         assert (
             conn.execute(
-                "SELECT rowid FROM units_fts_trigram WHERE units_fts_trigram MATCH '錬金術'"
+                text("SELECT rowid FROM units_fts_trigram WHERE units_fts_trigram MATCH '錬金術'")
             ).fetchall()
             == []
         )

@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import Connection, func, insert, or_, select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
 from sarcinator.db import transaction
+from sarcinator.db.tables import (
+    attr_definitions,
+    flag_definitions,
+    scopes,
+    unit_flags,
+    units,
+)
 from sarcinator.errors import ConflictError, NotFoundError, ValidationError
 from sarcinator.models import AttrDefinition, FlagDefinition, ImportResult, Scope
 from sarcinator.services._shared import (
@@ -74,131 +83,134 @@ def _parse_attr_def(raw: dict[str, Any] | AttrDefinition) -> AttrDefinition:
     return attr
 
 
-def define_flag(conn: sqlite3.Connection, flag_def: dict[str, Any] | FlagDefinition) -> FlagDefinition:
+def _upsert_flag_tx(conn: Connection, fl: FlagDefinition, now: str) -> None:
+    stmt = sqlite_insert(flag_definitions).values(
+        name=fl.name,
+        description=fl.description,
+        value_type=fl.value_type,
+        allowed_values_json=json.dumps(fl.allowed_values, ensure_ascii=False),
+        category=fl.category,
+        created_at=now,
+    )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[flag_definitions.c.name],
+        set_={
+            "description": stmt.excluded.description,
+            "value_type": stmt.excluded.value_type,
+            "allowed_values_json": stmt.excluded.allowed_values_json,
+            "category": stmt.excluded.category,
+        },
+    )
+    conn.execute(stmt)
+
+
+def _upsert_attr_tx(conn: Connection, attr: AttrDefinition, now: str) -> None:
+    stmt = sqlite_insert(attr_definitions).values(
+        name=attr.name,
+        target_kind=attr.target_kind,
+        value_type=attr.value_type,
+        description=attr.description,
+        default_json=(
+            None if attr.default is None else json.dumps(attr.default, ensure_ascii=False)
+        ),
+        created_at=now,
+    )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[attr_definitions.c.name],
+        set_={
+            "target_kind": stmt.excluded.target_kind,
+            "value_type": stmt.excluded.value_type,
+            "description": stmt.excluded.description,
+            "default_json": stmt.excluded.default_json,
+        },
+    )
+    conn.execute(stmt)
+
+
+def define_flag(conn: Connection, flag_def: dict[str, Any] | FlagDefinition) -> FlagDefinition:
     """Register or update a flag definition in the database."""
     fl = _parse_flag_def(flag_def)
-    now = _utc_now()
     with transaction(conn):
-        conn.execute(
-            """
-            INSERT INTO flag_definitions (name, description, value_type, allowed_values_json, category, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(name) DO UPDATE SET
-                description = excluded.description,
-                value_type = excluded.value_type,
-                allowed_values_json = excluded.allowed_values_json,
-                category = excluded.category
-            """,
-            (
-                fl.name,
-                fl.description,
-                fl.value_type,
-                json.dumps(fl.allowed_values, ensure_ascii=False),
-                fl.category,
-                now,
-            ),
-        )
+        _upsert_flag_tx(conn, fl, _utc_now())
     return fl
 
 
-def list_flags(conn: sqlite3.Connection) -> list[FlagDefinition]:
+def list_flags(conn: Connection) -> list[FlagDefinition]:
     """Return all registered flag definitions."""
     rows = conn.execute(
-        "SELECT name, description, value_type, allowed_values_json, category FROM flag_definitions ORDER BY category, name"
-    ).fetchall()
+        select(flag_definitions).order_by(flag_definitions.c.category, flag_definitions.c.name)
+    ).mappings().fetchall()
     return [
         FlagDefinition(
-            name=row["name"],
-            description=row["description"],
-            value_type=row["value_type"],
-            allowed_values=json.loads(row["allowed_values_json"]),
-            category=row["category"],
+            name=str(row["name"]),
+            description=str(row["description"]),
+            value_type=str(row["value_type"]),
+            allowed_values=json.loads(str(row["allowed_values_json"])),
+            category=str(row["category"]),
         )
         for row in rows
     ]
 
 
-def define_attr(conn: sqlite3.Connection, attr_def: dict[str, Any] | AttrDefinition) -> AttrDefinition:
+def define_attr(conn: Connection, attr_def: dict[str, Any] | AttrDefinition) -> AttrDefinition:
     """Register or update a custom attribute definition in the database."""
     attr = _parse_attr_def(attr_def)
-    now = _utc_now()
     with transaction(conn):
-        conn.execute(
-            """
-            INSERT INTO attr_definitions (name, target_kind, value_type, description, default_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(name) DO UPDATE SET
-                target_kind = excluded.target_kind,
-                value_type = excluded.value_type,
-                description = excluded.description,
-                default_json = excluded.default_json
-            """,
-            (
-                attr.name,
-                attr.target_kind,
-                attr.value_type,
-                attr.description,
-                None if attr.default is None else json.dumps(attr.default, ensure_ascii=False),
-                now,
-            ),
-        )
+        _upsert_attr_tx(conn, attr, _utc_now())
     return attr
 
 
-def list_attrs(conn: sqlite3.Connection) -> list[AttrDefinition]:
+def list_attrs(conn: Connection) -> list[AttrDefinition]:
     """Return all registered attribute definitions."""
     rows = conn.execute(
-        "SELECT name, target_kind, value_type, description, default_json FROM attr_definitions ORDER BY name"
-    ).fetchall()
+        select(attr_definitions).order_by(attr_definitions.c.name)
+    ).mappings().fetchall()
     return [
         AttrDefinition(
-            name=row["name"],
-            target_kind=row["target_kind"],
-            value_type=row["value_type"],
-            description=row["description"],
-            default=None if row["default_json"] is None else json.loads(row["default_json"]),
+            name=str(row["name"]),
+            target_kind=str(row["target_kind"]),
+            value_type=str(row["value_type"]),
+            description=str(row["description"]),
+            default=None if row["default_json"] is None else json.loads(str(row["default_json"])),
         )
         for row in rows
     ]
 
 
-def _row_to_scope(row: sqlite3.Row) -> Scope:
+def _row_to_scope(row: Any) -> Scope:
     return Scope(
-        id=row["id"],
-        slug=row["slug"],
+        id=str(row["id"]),
+        slug=str(row["slug"]),
         parent_id=row["parent_id"],
-        kind=row["kind"],
-        title=row["title"],
+        kind=str(row["kind"]),
+        title=str(row["title"]),
         seq=int(row["seq"]),
-        attributes=json.loads(row["attributes_json"]),
-        created_at=row["created_at"],
-        updated_at=row["updated_at"],
+        attributes=json.loads(str(row["attributes_json"])),
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
     )
 
 
-def get_scope(conn: sqlite3.Connection, slug_or_id: str) -> Scope:
+def get_scope(conn: Connection, slug_or_id: str) -> Scope:
     """Fetch a scope by slug or id."""
     row = conn.execute(
-        "SELECT * FROM scopes WHERE slug = ? OR id = ?",
-        (slug_or_id, slug_or_id),
-    ).fetchone()
+        select(scopes).where(or_(scopes.c.slug == slug_or_id, scopes.c.id == slug_or_id))
+    ).mappings().fetchone()
     if row is None:
         raise NotFoundError(f"Scope not found: {slug_or_id!r}")
     return _row_to_scope(row)
 
 
-def list_scopes(conn: sqlite3.Connection) -> list[Scope]:
+def list_scopes(conn: Connection) -> list[Scope]:
     """List all scopes ordered by sequence and slug."""
-    rows = conn.execute("SELECT * FROM scopes ORDER BY seq ASC, slug ASC").fetchall()
+    rows = conn.execute(
+        select(scopes).order_by(scopes.c.seq.asc(), scopes.c.slug.asc())
+    ).mappings().fetchall()
     return [_row_to_scope(r) for r in rows]
 
 
-def _resolve_parent_id(conn: sqlite3.Connection, parent_ref: str | None) -> str | None:
-    return resolve_scope_id(conn, parent_ref)
-
-
 def _upsert_scope_tx(
-    conn: sqlite3.Connection,
+    conn: Connection,
     scope_data: dict[str, Any],
     attr_defaults: dict[str, Any],
 ) -> tuple[Scope, bool]:
@@ -206,14 +218,11 @@ def _upsert_scope_tx(
     if not slug:
         raise ValidationError("Scope requires a non-empty 'slug'")
 
-    existing = conn.execute(
-        "SELECT * FROM scopes WHERE slug = ?",
-        (slug,),
-    ).fetchone()
+    existing = conn.execute(select(scopes).where(scopes.c.slug == slug)).mappings().fetchone()
 
     now = _utc_now()
     parent_ref = scope_data.get("parent_id") or scope_data.get("parent_slug")
-    parent_id = _resolve_parent_id(conn, str(parent_ref) if parent_ref else None)
+    parent_id = resolve_scope_id(conn, str(parent_ref) if parent_ref else None)
     incoming_attrs = dict(scope_data.get("attributes") or {})
 
     if existing is None:
@@ -223,56 +232,48 @@ def _upsert_scope_tx(
         if scope_data.get("seq") is not None:
             seq = int(scope_data["seq"])
         else:
-            max_row = conn.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM scopes").fetchone()
-            seq = int(max_row["m"]) + 1
+            max_seq = conn.execute(select(func.coalesce(func.max(scopes.c.seq), 0))).scalar_one()
+            seq = int(max_seq) + 1
         merged_attrs = {**attr_defaults, **incoming_attrs}
         conn.execute(
-            """
-            INSERT INTO scopes (id, slug, parent_id, kind, title, seq, attributes_json, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                scope_id,
-                slug,
-                parent_id,
-                kind,
-                title,
-                seq,
-                json.dumps(merged_attrs, ensure_ascii=False),
-                now,
-                now,
-            ),
+            insert(scopes).values(
+                id=scope_id,
+                slug=slug,
+                parent_id=parent_id,
+                kind=kind,
+                title=title,
+                seq=seq,
+                attributes_json=json.dumps(merged_attrs, ensure_ascii=False),
+                created_at=now,
+                updated_at=now,
+            )
         )
-        row = conn.execute("SELECT * FROM scopes WHERE id = ?", (scope_id,)).fetchone()
+        row = conn.execute(select(scopes).where(scopes.c.id == scope_id)).mappings().fetchone()
         return _row_to_scope(row), True
 
-    merged_attrs = {**json.loads(existing["attributes_json"]), **incoming_attrs}
+    merged_attrs = {**json.loads(str(existing["attributes_json"])), **incoming_attrs}
     kind = str(scope_data.get("kind") or existing["kind"]).strip()
-    title = str(scope_data["title"]).strip() if "title" in scope_data else existing["title"]
+    title = str(scope_data["title"]).strip() if "title" in scope_data else str(existing["title"])
     seq = int(scope_data["seq"]) if scope_data.get("seq") is not None else int(existing["seq"])
     resolved_parent = parent_id if parent_ref is not None else existing["parent_id"]
 
     conn.execute(
-        """
-        UPDATE scopes
-        SET parent_id = ?, kind = ?, title = ?, seq = ?, attributes_json = ?, updated_at = ?
-        WHERE id = ?
-        """,
-        (
-            resolved_parent,
-            kind,
-            title,
-            seq,
-            json.dumps(merged_attrs, ensure_ascii=False),
-            now,
-            existing["id"],
-        ),
+        update(scopes)
+        .where(scopes.c.id == existing["id"])
+        .values(
+            parent_id=resolved_parent,
+            kind=kind,
+            title=title,
+            seq=seq,
+            attributes_json=json.dumps(merged_attrs, ensure_ascii=False),
+            updated_at=now,
+        )
     )
-    row = conn.execute("SELECT * FROM scopes WHERE id = ?", (existing["id"],)).fetchone()
+    row = conn.execute(select(scopes).where(scopes.c.id == existing["id"])).mappings().fetchone()
     return _row_to_scope(row), False
 
 
-def upsert_scope(conn: sqlite3.Connection, scope_data: dict[str, Any]) -> Scope:
+def upsert_scope(conn: Connection, scope_data: dict[str, Any]) -> Scope:
     """Create or update a logical scope."""
     with transaction(conn):
         defaults = _load_attr_defaults(conn, "scope")
@@ -280,19 +281,21 @@ def upsert_scope(conn: sqlite3.Connection, scope_data: dict[str, Any]) -> Scope:
         return scope
 
 
-def _load_attr_defaults(conn: sqlite3.Connection, target_kind: str) -> dict[str, Any]:
+def _load_attr_defaults(conn: Connection, target_kind: str) -> dict[str, Any]:
     rows = conn.execute(
-        """
-        SELECT name, default_json FROM attr_definitions
-        WHERE default_json IS NOT NULL AND (target_kind = ? OR target_kind = 'both')
-        """,
-        (target_kind,),
-    ).fetchall()
-    return {row["name"]: json.loads(row["default_json"]) for row in rows}
+        select(attr_definitions.c.name, attr_definitions.c.default_json).where(
+            attr_definitions.c.default_json.is_not(None),
+            or_(
+                attr_definitions.c.target_kind == target_kind,
+                attr_definitions.c.target_kind == "both",
+            ),
+        )
+    ).mappings().fetchall()
+    return {str(row["name"]): json.loads(str(row["default_json"])) for row in rows}
 
 
 def _apply_bundle_tx(
-    conn: sqlite3.Connection,
+    conn: Connection,
     bundle: dict[str, Any],
     result: ImportResult,
     *,
@@ -305,49 +308,11 @@ def _apply_bundle_tx(
     now = _utc_now()
 
     for raw_flag in bundle.get("flag_definitions", []):
-        fl = _parse_flag_def(raw_flag)
-        conn.execute(
-            """
-            INSERT INTO flag_definitions (name, description, value_type, allowed_values_json, category, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(name) DO UPDATE SET
-                description = excluded.description,
-                value_type = excluded.value_type,
-                allowed_values_json = excluded.allowed_values_json,
-                category = excluded.category
-            """,
-            (
-                fl.name,
-                fl.description,
-                fl.value_type,
-                json.dumps(fl.allowed_values, ensure_ascii=False),
-                fl.category,
-                now,
-            ),
-        )
+        _upsert_flag_tx(conn, _parse_flag_def(raw_flag), now)
         result.flags_defined += 1
 
     for raw_attr in bundle.get("attr_definitions", []):
-        attr = _parse_attr_def(raw_attr)
-        conn.execute(
-            """
-            INSERT INTO attr_definitions (name, target_kind, value_type, description, default_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(name) DO UPDATE SET
-                target_kind = excluded.target_kind,
-                value_type = excluded.value_type,
-                description = excluded.description,
-                default_json = excluded.default_json
-            """,
-            (
-                attr.name,
-                attr.target_kind,
-                attr.value_type,
-                attr.description,
-                None if attr.default is None else json.dumps(attr.default, ensure_ascii=False),
-                now,
-            ),
-        )
+        _upsert_attr_tx(conn, _parse_attr_def(raw_attr), now)
         result.attrs_defined += 1
 
     scope_data = bundle.get("scope")
@@ -364,11 +329,10 @@ def _apply_bundle_tx(
     else:
         result.scopes_updated += 1
 
-    max_seq_row = conn.execute(
-        "SELECT COALESCE(MAX(seq), 0) AS m FROM units WHERE scope_id = ?",
-        (scope.id,),
-    ).fetchone()
-    next_seq = int(max_seq_row["m"]) + 1
+    max_seq = conn.execute(
+        select(func.coalesce(func.max(units.c.seq), 0)).where(units.c.scope_id == scope.id)
+    ).scalar_one()
+    next_seq = int(max_seq) + 1
 
     units_raw = bundle.get("units", [])
     if not isinstance(units_raw, list):
@@ -376,7 +340,9 @@ def _apply_bundle_tx(
 
     for raw_unit in units_raw:
         if not isinstance(raw_unit, dict):
-            raise ValidationError(f"Each unit entry must be an object, got {type(raw_unit).__name__}")
+            raise ValidationError(
+                f"Each unit entry must be an object, got {type(raw_unit).__name__}"
+            )
         source_text = raw_unit.get("source_text")
         if not isinstance(source_text, str) or not source_text.strip():
             raise ValidationError("Each unit requires a non-empty string 'source_text'")
@@ -397,12 +363,16 @@ def _apply_bundle_tx(
             or ("draft" if target_text.strip() else "untranslated")
         )
         incoming_attrs = dict(raw_unit.get("attributes") or {})
-        unit_flags = normalize_unit_flags(raw_unit.get("flags"))
+        unit_flags_list = normalize_unit_flags(raw_unit.get("flags"))
 
         existing = conn.execute(
-            "SELECT * FROM units WHERE id = ? OR (scope_id = ? AND seq = ?)",
-            (unit_id, scope.id, seq),
-        ).fetchone()
+            select(units).where(
+                or_(
+                    units.c.id == unit_id,
+                    (units.c.scope_id == scope.id) & (units.c.seq == seq),
+                )
+            )
+        ).mappings().fetchone()
 
         if existing is not None:
             if on_conflict == "error":
@@ -413,30 +383,29 @@ def _apply_bundle_tx(
                 result.units_skipped += 1
                 continue
 
-            # on_conflict == "update"
             target_id = str(existing["id"])
             old_source = str(existing["source_text"])
             old_target = str(existing["target_text"])
-            merged_attrs = {**json.loads(existing["attributes_json"]), **incoming_attrs}
-            new_target = target_text if (overwrite_target or (target_text and not old_target)) else old_target
+            merged_attrs = {**json.loads(str(existing["attributes_json"])), **incoming_attrs}
+            new_target = (
+                target_text
+                if (overwrite_target or (target_text and not old_target))
+                else old_target
+            )
             new_notes = notes or str(existing["notes"])
             new_status = str(raw_unit.get("status") or existing["status"])
 
             conn.execute(
-                """
-                UPDATE units
-                SET source_text = ?, target_text = ?, notes = ?, status = ?, attributes_json = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    source_text,
-                    new_target,
-                    new_notes,
-                    new_status,
-                    json.dumps(merged_attrs, ensure_ascii=False),
-                    now,
-                    target_id,
-                ),
+                update(units)
+                .where(units.c.id == target_id)
+                .values(
+                    source_text=source_text,
+                    target_text=new_target,
+                    notes=new_notes,
+                    status=new_status,
+                    attributes_json=json.dumps(merged_attrs, ensure_ascii=False),
+                    updated_at=now,
+                )
             )
             if old_source != source_text:
                 append_revision(
@@ -467,53 +436,50 @@ def _apply_bundle_tx(
         else:
             merged_attrs = {**unit_defaults, **incoming_attrs}
             conn.execute(
-                """
-                INSERT INTO units (id, scope_id, seq, source_text, target_text, notes, status, attributes_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    unit_id,
-                    scope.id,
-                    seq,
-                    source_text,
-                    target_text,
-                    notes,
-                    status,
-                    json.dumps(merged_attrs, ensure_ascii=False),
-                    now,
-                    now,
-                ),
+                insert(units).values(
+                    id=unit_id,
+                    scope_id=scope.id,
+                    seq=seq,
+                    source_text=source_text,
+                    target_text=target_text,
+                    notes=notes,
+                    status=status,
+                    attributes_json=json.dumps(merged_attrs, ensure_ascii=False),
+                    created_at=now,
+                    updated_at=now,
+                )
             )
             result.units_inserted += 1
             active_unit_id = unit_id
 
         result.unit_ids.append(active_unit_id)
 
-        for flag_name, flag_val, flag_note in unit_flags:
+        for flag_name, flag_val, flag_note in unit_flags_list:
             result.flags_defined += validate_and_ensure_flag(
                 conn, flag_map, flag_name, flag_val, auto_define_flags, now
             )
-            conn.execute(
-                """
-                INSERT INTO unit_flags (unit_id, flag_name, value_json, note, set_by_agent, set_by_role, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(unit_id, flag_name) DO UPDATE SET
-                    value_json = excluded.value_json,
-                    note = CASE WHEN excluded.note != '' THEN excluded.note ELSE unit_flags.note END,
-                    set_by_agent = excluded.set_by_agent,
-                    set_by_role = excluded.set_by_role,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    active_unit_id,
-                    flag_name,
-                    json.dumps(flag_val, ensure_ascii=False),
-                    flag_note,
-                    agent_id,
-                    role,
-                    now,
-                ),
+            f_stmt = sqlite_insert(unit_flags).values(
+                unit_id=active_unit_id,
+                flag_name=flag_name,
+                value_json=json.dumps(flag_val, ensure_ascii=False),
+                note=flag_note,
+                set_by_agent=agent_id,
+                set_by_role=role,
+                updated_at=now,
             )
+            f_stmt = f_stmt.on_conflict_do_update(
+                index_elements=[unit_flags.c.unit_id, unit_flags.c.flag_name],
+                set_={
+                    "value_json": f_stmt.excluded.value_json,
+                    "note": func.iif(
+                        f_stmt.excluded.note != "", f_stmt.excluded.note, unit_flags.c.note
+                    ),
+                    "set_by_agent": f_stmt.excluded.set_by_agent,
+                    "set_by_role": f_stmt.excluded.set_by_role,
+                    "updated_at": f_stmt.excluded.updated_at,
+                },
+            )
+            conn.execute(f_stmt)
             result.flags_applied += 1
 
 
@@ -524,7 +490,9 @@ def _normalize_records_to_bundles(records: Iterable[dict[str, Any]]) -> list[dic
 
     for rec in records:
         if not isinstance(rec, dict):
-            raise ValidationError(f"Import record must be a JSON object, got {type(rec).__name__}")
+            raise ValidationError(
+                f"Import record must be a JSON object, got {type(rec).__name__}"
+            )
         if "scope" in rec and "units" in rec:
             bundles.append(rec)
             continue
@@ -555,7 +523,7 @@ def _normalize_records_to_bundles(records: Iterable[dict[str, Any]]) -> list[dic
 
 
 def import_bundle(
-    conn: sqlite3.Connection,
+    conn: Connection,
     payload: dict[str, Any] | list[dict[str, Any]],
     *,
     on_conflict: str = "error",
@@ -566,7 +534,9 @@ def import_bundle(
 ) -> ImportResult:
     """Import one or more canonical scope/unit bundles inside a single transaction."""
     if on_conflict not in VALID_ON_CONFLICT:
-        raise ValidationError(f"Invalid on_conflict={on_conflict!r}; expected one of {VALID_ON_CONFLICT}")
+        raise ValidationError(
+            f"Invalid on_conflict={on_conflict!r}; expected one of {VALID_ON_CONFLICT}"
+        )
 
     records = payload if isinstance(payload, list) else [payload]
     bundles = _normalize_records_to_bundles(records)
@@ -588,7 +558,7 @@ def import_bundle(
 
 
 def import_jsonl(
-    conn: sqlite3.Connection,
+    conn: Connection,
     jsonl_text: str,
     *,
     on_conflict: str = "error",
@@ -623,7 +593,7 @@ def import_jsonl(
 
 
 def import_json_file(
-    conn: sqlite3.Connection,
+    conn: Connection,
     path: Path | str,
     *,
     on_conflict: str = "error",

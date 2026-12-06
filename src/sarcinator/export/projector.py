@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
-import sqlite3
 from pathlib import Path
+
+from sqlalchemy import Connection
 
 from sarcinator.config import ProjectContext
 from sarcinator.export.json_exp import (
@@ -46,10 +47,10 @@ class ExportProjector:
         self.output_dir = (ctx.root / ctx.config.export.output_dir).resolve()
         self.formats = set(ctx.config.export.formats)
 
-    def _scopes_by_id(self, conn: sqlite3.Connection) -> dict[str, Scope]:
+    def _scopes_by_id(self, conn: Connection) -> dict[str, Scope]:
         return {s.id: s for s in list_scopes(conn)}
 
-    def export_scope(self, conn: sqlite3.Connection, scope_ref: str) -> list[Path]:
+    def export_scope(self, conn: Connection, scope_ref: str) -> list[Path]:
         """Export a single scope's target MD, bilingual MD, and JSON files."""
         scope = get_scope(conn, scope_ref)
         units = list_units(conn, scope=scope.id, limit=1_000_000)
@@ -79,7 +80,7 @@ class ExportProjector:
             )
         return written
 
-    def export_glossary(self, conn: sqlite3.Connection) -> list[Path]:
+    def export_glossary(self, conn: Connection) -> list[Path]:
         """Export glossary.md and json/glossary.json."""
         terms = list_terms(conn, limit=1_000_000)
         scopes_by_id = self._scopes_by_id(conn)
@@ -100,7 +101,7 @@ class ExportProjector:
             )
         return written
 
-    def export_memory(self, conn: sqlite3.Connection) -> list[Path]:
+    def export_memory(self, conn: Connection) -> list[Path]:
         """Export summaries.md and json/summaries.json (summaries + entities)."""
         summaries = list_summaries(conn, limit=1_000_000)
         entities = list_entities(conn, limit=1_000_000)
@@ -123,7 +124,7 @@ class ExportProjector:
             )
         return written
 
-    def export_project_meta(self, conn: sqlite3.Connection) -> list[Path]:
+    def export_project_meta(self, conn: Connection) -> list[Path]:
         """Export json/project.json metadata snapshot."""
         if "json" not in self.formats:
             return []
@@ -137,7 +138,7 @@ class ExportProjector:
             )
         ]
 
-    def export_all(self, conn: sqlite3.Connection) -> list[Path]:
+    def export_all(self, conn: Connection) -> list[Path]:
         """Materialize all scopes, glossary, summaries/entities, and project metadata."""
         written: list[Path] = []
         for scope in list_scopes(conn):
@@ -149,7 +150,7 @@ class ExportProjector:
 
     def maybe_auto_export(
         self,
-        conn: sqlite3.Connection,
+        conn: Connection,
         *,
         scope_ids: list[str] | set[str] | None = None,
         glossary: bool = False,

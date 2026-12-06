@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
-import sqlite3
+from collections.abc import Sequence
 from typing import Any
 
+from sqlalchemy import ColumnElement, Connection, and_, delete, exists, func, or_, select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
 from sarcinator.db import transaction
+from sarcinator.db.tables import scopes, unit_flags, unit_revisions, units
 from sarcinator.errors import NotFoundError, PermissionDeniedError, ValidationError
 from sarcinator.models import Unit, UnitFlag, UnitRevision, UnitWindow
 from sarcinator.services._shared import (
     append_revision,
-    json_extract_filter,
+    json_extract_clauses,
     load_flag_map,
     normalize_unit_flags,
     resolve_scope_id,
@@ -23,28 +27,28 @@ _UNSET: Any = object()
 
 
 def hydrate_units(
-    conn: sqlite3.Connection,
-    rows: list[sqlite3.Row],
+    conn: Connection,
+    rows: Sequence[Any],
     *,
     include_target: bool = True,
 ) -> list[Unit]:
-    """Convert unit DB rows into Unit models with batch-loaded flags."""
+    """Convert unit DB mapping rows into Unit models with batch-loaded flags."""
     if not rows:
         return []
 
     unit_ids = [str(r["id"]) for r in rows]
-    placeholders = ", ".join("?" for _ in unit_ids)
     flag_rows = conn.execute(
-        f"SELECT * FROM unit_flags WHERE unit_id IN ({placeholders}) ORDER BY flag_name",
-        unit_ids,
-    ).fetchall()
+        select(unit_flags)
+        .where(unit_flags.c.unit_id.in_(unit_ids))
+        .order_by(unit_flags.c.flag_name)
+    ).mappings().fetchall()
 
     flags_by_unit: dict[str, dict[str, UnitFlag]] = {uid: {} for uid in unit_ids}
     for fr in flag_rows:
         uid = str(fr["unit_id"])
         flags_by_unit[uid][str(fr["flag_name"])] = UnitFlag(
             flag_name=str(fr["flag_name"]),
-            value=json.loads(fr["value_json"]),
+            value=json.loads(str(fr["value_json"])),
             note=str(fr["note"]),
             set_by_agent=str(fr["set_by_agent"]),
             set_by_role=str(fr["set_by_role"]),
@@ -63,7 +67,7 @@ def hydrate_units(
                 target_text=str(r["target_text"]) if include_target else "",
                 notes=str(r["notes"]) if include_target else "",
                 status=str(r["status"]),
-                attributes=json.loads(r["attributes_json"]),
+                attributes=json.loads(str(r["attributes_json"])),
                 flags=flags_by_unit[uid],
                 created_at=str(r["created_at"]),
                 updated_at=str(r["updated_at"]),
@@ -72,16 +76,16 @@ def hydrate_units(
     return result
 
 
-def get_unit(conn: sqlite3.Connection, unit_id: str, *, include_target: bool = True) -> Unit:
+def get_unit(conn: Connection, unit_id: str, *, include_target: bool = True) -> Unit:
     """Fetch a single unit by ID."""
-    row = conn.execute("SELECT * FROM units WHERE id = ?", (unit_id,)).fetchone()
+    row = conn.execute(select(units).where(units.c.id == unit_id)).mappings().fetchone()
     if row is None:
         raise NotFoundError(f"Unit not found: {unit_id!r}")
     return hydrate_units(conn, [row], include_target=include_target)[0]
 
 
-def _build_unit_filters(
-    conn: sqlite3.Connection,
+def build_unit_filter_clauses(
+    conn: Connection,
     *,
     scope: str | None = None,
     flag: str | None = None,
@@ -90,47 +94,50 @@ def _build_unit_filters(
     attr_filters: dict[str, Any] | None = None,
     seq_min: int | None = None,
     seq_max: int | None = None,
-) -> tuple[list[str], list[Any]]:
-    clauses: list[str] = []
-    params: list[Any] = []
+) -> list[ColumnElement[bool]]:
+    """Build SQLAlchemy WHERE expressions for unit queries."""
+    clauses: list[ColumnElement[bool]] = []
 
     if scope is not None:
         scope_id = resolve_scope_id(conn, scope)
-        clauses.append("u.scope_id = ?")
-        params.append(scope_id)
+        clauses.append(units.c.scope_id == scope_id)
 
     if status is not None:
-        clauses.append("u.status = ?")
-        params.append(status)
+        clauses.append(units.c.status == status)
 
     if seq_min is not None:
-        clauses.append("u.seq >= ?")
-        params.append(int(seq_min))
+        clauses.append(units.c.seq >= int(seq_min))
 
     if seq_max is not None:
-        clauses.append("u.seq <= ?")
-        params.append(int(seq_max))
+        clauses.append(units.c.seq <= int(seq_max))
 
     if flag is not None:
         clauses.append(
-            "EXISTS (SELECT 1 FROM unit_flags uf WHERE uf.unit_id = u.id AND uf.flag_name = ?)"
+            exists(
+                select(1).where(
+                    and_(unit_flags.c.unit_id == units.c.id, unit_flags.c.flag_name == flag)
+                )
+            )
         )
-        params.append(flag)
 
     if without_flag is not None:
         clauses.append(
-            "NOT EXISTS (SELECT 1 FROM unit_flags uf WHERE uf.unit_id = u.id AND uf.flag_name = ?)"
+            ~exists(
+                select(1).where(
+                    and_(
+                        unit_flags.c.unit_id == units.c.id,
+                        unit_flags.c.flag_name == without_flag,
+                    )
+                )
+            )
         )
-        params.append(without_flag)
 
-    attr_clauses, attr_params = json_extract_filter("u.attributes_json", attr_filters)
-    clauses.extend(attr_clauses)
-    params.extend(attr_params)
-    return clauses, params
+    clauses.extend(json_extract_clauses(units.c.attributes_json, attr_filters))
+    return clauses
 
 
 def list_units(
-    conn: sqlite3.Connection,
+    conn: Connection,
     *,
     scope: str | None = None,
     flag: str | None = None,
@@ -144,7 +151,7 @@ def list_units(
     include_target: bool = True,
 ) -> list[Unit]:
     """Query units in canonical scope/sequence order with flexible flag and attribute filters."""
-    clauses, params = _build_unit_filters(
+    clauses = build_unit_filter_clauses(
         conn,
         scope=scope,
         flag=flag,
@@ -154,22 +161,20 @@ def list_units(
         seq_min=seq_min,
         seq_max=seq_max,
     )
-    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    sql = f"""
-        SELECT u.*
-        FROM units u
-        JOIN scopes s ON s.id = u.scope_id
-        {where_sql}
-        ORDER BY s.seq ASC, u.seq ASC, u.id ASC
-        LIMIT ? OFFSET ?
-    """
-    params.extend([int(limit), int(offset)])
-    rows = conn.execute(sql, params).fetchall()
+    stmt = (
+        select(units)
+        .join(scopes, scopes.c.id == units.c.scope_id)
+        .where(*clauses)
+        .order_by(scopes.c.seq.asc(), units.c.seq.asc(), units.c.id.asc())
+        .limit(int(limit))
+        .offset(int(offset))
+    )
+    rows = conn.execute(stmt).mappings().fetchall()
     return hydrate_units(conn, rows, include_target=include_target)
 
 
 def next_unit(
-    conn: sqlite3.Connection,
+    conn: Connection,
     *,
     scope: str | None = None,
     flag: str | None = None,
@@ -179,7 +184,7 @@ def next_unit(
     include_target: bool = True,
 ) -> Unit | None:
     """Return the next unit matching filters, or None if no match exists."""
-    units = list_units(
+    found = list_units(
         conn,
         scope=scope,
         flag=flag,
@@ -190,11 +195,11 @@ def next_unit(
         offset=0,
         include_target=include_target,
     )
-    return units[0] if units else None
+    return found[0] if found else None
 
 
 def get_unit_window(
-    conn: sqlite3.Connection,
+    conn: Connection,
     unit_id: str,
     *,
     before: int = 5,
@@ -207,14 +212,10 @@ def get_unit_window(
         raise ValidationError("before and after must be >= 0")
 
     center_row = conn.execute(
-        """
-        SELECT u.*, s.seq AS scope_seq
-        FROM units u
-        JOIN scopes s ON s.id = u.scope_id
-        WHERE u.id = ?
-        """,
-        (unit_id,),
-    ).fetchone()
+        select(units, scopes.c.seq.label("scope_seq"))
+        .join(scopes, scopes.c.id == units.c.scope_id)
+        .where(units.c.id == unit_id)
+    ).mappings().fetchone()
     if center_row is None:
         raise NotFoundError(f"Unit not found: {unit_id!r}")
 
@@ -224,48 +225,52 @@ def get_unit_window(
 
     if same_scope_only:
         before_rows = conn.execute(
-            """
-            SELECT u.* FROM units u
-            WHERE u.scope_id = ? AND u.seq < ?
-            ORDER BY u.seq DESC, u.id DESC
-            LIMIT ?
-            """,
-            (scope_id, unit_seq, int(before)),
-        ).fetchall()
+            select(units)
+            .where(units.c.scope_id == scope_id, units.c.seq < unit_seq)
+            .order_by(units.c.seq.desc(), units.c.id.desc())
+            .limit(int(before))
+        ).mappings().fetchall()
         after_rows = conn.execute(
-            """
-            SELECT u.* FROM units u
-            WHERE u.scope_id = ? AND u.seq > ?
-            ORDER BY u.seq ASC, u.id ASC
-            LIMIT ?
-            """,
-            (scope_id, unit_seq, int(after)),
-        ).fetchall()
+            select(units)
+            .where(units.c.scope_id == scope_id, units.c.seq > unit_seq)
+            .order_by(units.c.seq.asc(), units.c.id.asc())
+            .limit(int(after))
+        ).mappings().fetchall()
     else:
         before_rows = conn.execute(
-            """
-            SELECT u.* FROM units u
-            JOIN scopes s ON s.id = u.scope_id
-            WHERE (s.seq < ?)
-               OR (s.seq = ? AND u.seq < ?)
-               OR (s.seq = ? AND u.seq = ? AND u.id < ?)
-            ORDER BY s.seq DESC, u.seq DESC, u.id DESC
-            LIMIT ?
-            """,
-            (scope_seq, scope_seq, unit_seq, scope_seq, unit_seq, unit_id, int(before)),
-        ).fetchall()
+            select(units)
+            .join(scopes, scopes.c.id == units.c.scope_id)
+            .where(
+                or_(
+                    scopes.c.seq < scope_seq,
+                    and_(scopes.c.seq == scope_seq, units.c.seq < unit_seq),
+                    and_(
+                        scopes.c.seq == scope_seq,
+                        units.c.seq == unit_seq,
+                        units.c.id < unit_id,
+                    ),
+                )
+            )
+            .order_by(scopes.c.seq.desc(), units.c.seq.desc(), units.c.id.desc())
+            .limit(int(before))
+        ).mappings().fetchall()
         after_rows = conn.execute(
-            """
-            SELECT u.* FROM units u
-            JOIN scopes s ON s.id = u.scope_id
-            WHERE (s.seq > ?)
-               OR (s.seq = ? AND u.seq > ?)
-               OR (s.seq = ? AND u.seq = ? AND u.id > ?)
-            ORDER BY s.seq ASC, u.seq ASC, u.id ASC
-            LIMIT ?
-            """,
-            (scope_seq, scope_seq, unit_seq, scope_seq, unit_seq, unit_id, int(after)),
-        ).fetchall()
+            select(units)
+            .join(scopes, scopes.c.id == units.c.scope_id)
+            .where(
+                or_(
+                    scopes.c.seq > scope_seq,
+                    and_(scopes.c.seq == scope_seq, units.c.seq > unit_seq),
+                    and_(
+                        scopes.c.seq == scope_seq,
+                        units.c.seq == unit_seq,
+                        units.c.id > unit_id,
+                    ),
+                )
+            )
+            .order_by(scopes.c.seq.asc(), units.c.seq.asc(), units.c.id.asc())
+            .limit(int(after))
+        ).mappings().fetchall()
 
     before_rows_ordered = list(reversed(before_rows))
     all_hydrated = hydrate_units(
@@ -281,20 +286,21 @@ def get_unit_window(
     )
 
 
-def _is_unit_locked(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
+def _is_unit_locked(conn: Connection, row: Any) -> bool:
     if str(row["status"]) == "locked":
         return True
-    fl = conn.execute(
-        "SELECT value_json FROM unit_flags WHERE unit_id = ? AND flag_name = 'locked'",
-        (row["id"],),
-    ).fetchone()
-    if fl is None:
+    val_json = conn.execute(
+        select(unit_flags.c.value_json).where(
+            unit_flags.c.unit_id == row["id"], unit_flags.c.flag_name == "locked"
+        )
+    ).scalar_one_or_none()
+    if val_json is None:
         return False
-    return bool(json.loads(fl["value_json"]))
+    return bool(json.loads(str(val_json)))
 
 
 def _apply_flag_changes_tx(
-    conn: sqlite3.Connection,
+    conn: Connection,
     unit_id: str,
     *,
     set_flags: Any = None,
@@ -310,24 +316,36 @@ def _apply_flag_changes_tx(
     for flag_name, flag_val, flag_note in normalize_unit_flags(set_flags):
         validate_and_ensure_flag(conn, flag_map, flag_name, flag_val, auto_define_flags, now)
         prev = conn.execute(
-            "SELECT value_json FROM unit_flags WHERE unit_id = ? AND flag_name = ?",
-            (unit_id, flag_name),
-        ).fetchone()
+            select(unit_flags.c.value_json).where(
+                unit_flags.c.unit_id == unit_id, unit_flags.c.flag_name == flag_name
+            )
+        ).scalar_one_or_none()
         new_val_json = json.dumps(flag_val, ensure_ascii=False)
-        old_val_json = str(prev["value_json"]) if prev is not None else None
-        conn.execute(
-            """
-            INSERT INTO unit_flags (unit_id, flag_name, value_json, note, set_by_agent, set_by_role, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(unit_id, flag_name) DO UPDATE SET
-                value_json = excluded.value_json,
-                note = CASE WHEN excluded.note != '' THEN excluded.note ELSE unit_flags.note END,
-                set_by_agent = excluded.set_by_agent,
-                set_by_role = excluded.set_by_role,
-                updated_at = excluded.updated_at
-            """,
-            (unit_id, flag_name, new_val_json, flag_note, agent_id, role, now),
+        old_val_json = str(prev) if prev is not None else None
+
+        stmt = sqlite_insert(unit_flags).values(
+            unit_id=unit_id,
+            flag_name=flag_name,
+            value_json=new_val_json,
+            note=flag_note,
+            set_by_agent=agent_id,
+            set_by_role=role,
+            updated_at=now,
         )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[unit_flags.c.unit_id, unit_flags.c.flag_name],
+            set_={
+                "value_json": stmt.excluded.value_json,
+                "note": func.iif(
+                    stmt.excluded.note != "", stmt.excluded.note, unit_flags.c.note
+                ),
+                "set_by_agent": stmt.excluded.set_by_agent,
+                "set_by_role": stmt.excluded.set_by_role,
+                "updated_at": stmt.excluded.updated_at,
+            },
+        )
+        conn.execute(stmt)
+
         if old_val_json != new_val_json:
             append_revision(
                 conn,
@@ -343,19 +361,21 @@ def _apply_flag_changes_tx(
 
     for flag_name in clear_flags or []:
         prev = conn.execute(
-            "SELECT value_json FROM unit_flags WHERE unit_id = ? AND flag_name = ?",
-            (unit_id, flag_name),
-        ).fetchone()
+            select(unit_flags.c.value_json).where(
+                unit_flags.c.unit_id == unit_id, unit_flags.c.flag_name == flag_name
+            )
+        ).scalar_one_or_none()
         if prev is not None:
             conn.execute(
-                "DELETE FROM unit_flags WHERE unit_id = ? AND flag_name = ?",
-                (unit_id, flag_name),
+                delete(unit_flags).where(
+                    unit_flags.c.unit_id == unit_id, unit_flags.c.flag_name == flag_name
+                )
             )
             append_revision(
                 conn,
                 unit_id=unit_id,
                 field=f"flag:{flag_name}",
-                old_value=str(prev["value_json"]),
+                old_value=str(prev),
                 new_value=None,
                 reason=reason,
                 agent_id=agent_id,
@@ -365,7 +385,7 @@ def _apply_flag_changes_tx(
 
 
 def put_unit(
-    conn: sqlite3.Connection,
+    conn: Connection,
     unit_id: str,
     *,
     target_text: str | Any = _UNSET,
@@ -384,7 +404,7 @@ def put_unit(
     """Update a unit's translation, notes, status, flags, or attributes with revision tracking."""
     now = utc_now()
     with transaction(conn):
-        row = conn.execute("SELECT * FROM units WHERE id = ?", (unit_id,)).fetchone()
+        row = conn.execute(select(units).where(units.c.id == unit_id)).mappings().fetchone()
         if row is None:
             raise NotFoundError(f"Unit not found: {unit_id!r}")
 
@@ -422,12 +442,15 @@ def put_unit(
             new_attrs_json = json.dumps(merged, ensure_ascii=False)
 
         conn.execute(
-            """
-            UPDATE units
-            SET target_text = ?, notes = ?, status = ?, attributes_json = ?, updated_at = ?
-            WHERE id = ?
-            """,
-            (new_target, new_notes, new_status, new_attrs_json, now, unit_id),
+            update(units)
+            .where(units.c.id == unit_id)
+            .values(
+                target_text=new_target,
+                notes=new_notes,
+                status=new_status,
+                attributes_json=new_attrs_json,
+                updated_at=now,
+            )
         )
 
         for field_name, old_v, new_v in (
@@ -466,7 +489,7 @@ def put_unit(
 
 
 def set_unit_flags(
-    conn: sqlite3.Connection,
+    conn: Connection,
     unit_ids: str | list[str],
     *,
     set_flags: Any = None,
@@ -483,8 +506,8 @@ def set_unit_flags(
     now = utc_now()
     with transaction(conn):
         for uid in ids:
-            exists = conn.execute("SELECT 1 FROM units WHERE id = ?", (uid,)).fetchone()
-            if exists is None:
+            found = conn.execute(select(units.c.id).where(units.c.id == uid)).scalar_one_or_none()
+            if found is None:
                 raise NotFoundError(f"Unit not found: {uid!r}")
             _apply_flag_changes_tx(
                 conn,
@@ -501,7 +524,7 @@ def set_unit_flags(
 
 
 def set_unit_attrs(
-    conn: sqlite3.Connection,
+    conn: Connection,
     unit_id: str,
     attributes: dict[str, Any],
     *,
@@ -524,24 +547,21 @@ def set_unit_attrs(
 
 
 def get_unit_history(
-    conn: sqlite3.Connection,
+    conn: Connection,
     unit_id: str,
     *,
     limit: int = 50,
 ) -> list[UnitRevision]:
     """Fetch revision history for a unit, newest first."""
-    exists = conn.execute("SELECT 1 FROM units WHERE id = ?", (unit_id,)).fetchone()
-    if exists is None:
+    found = conn.execute(select(units.c.id).where(units.c.id == unit_id)).scalar_one_or_none()
+    if found is None:
         raise NotFoundError(f"Unit not found: {unit_id!r}")
     rows = conn.execute(
-        """
-        SELECT * FROM unit_revisions
-        WHERE unit_id = ?
-        ORDER BY id DESC
-        LIMIT ?
-        """,
-        (unit_id, int(limit)),
-    ).fetchall()
+        select(unit_revisions)
+        .where(unit_revisions.c.unit_id == unit_id)
+        .order_by(unit_revisions.c.id.desc())
+        .limit(int(limit))
+    ).mappings().fetchall()
     return [
         UnitRevision(
             id=int(r["id"]),
@@ -559,7 +579,7 @@ def get_unit_history(
 
 
 def revert_unit(
-    conn: sqlite3.Connection,
+    conn: Connection,
     unit_id: str,
     revision_id: int,
     *,
@@ -569,9 +589,11 @@ def revert_unit(
 ) -> Unit:
     """Revert a single unit field back to the old_value recorded in revision_id."""
     rev = conn.execute(
-        "SELECT * FROM unit_revisions WHERE id = ? AND unit_id = ?",
-        (int(revision_id), unit_id),
-    ).fetchone()
+        select(unit_revisions).where(
+            unit_revisions.c.id == int(revision_id),
+            unit_revisions.c.unit_id == unit_id,
+        )
+    ).mappings().fetchone()
     if rev is None:
         raise NotFoundError(f"Revision {revision_id} not found for unit {unit_id!r}")
 
@@ -624,7 +646,12 @@ def revert_unit(
         flag_name = field.removeprefix("flag:")
         if old_val is None:
             return set_unit_flags(
-                conn, [unit_id], clear_flags=[flag_name], reason=reason, agent_id=agent_id, role=role
+                conn,
+                [unit_id],
+                clear_flags=[flag_name],
+                reason=reason,
+                agent_id=agent_id,
+                role=role,
             )[0]
         return set_unit_flags(
             conn,

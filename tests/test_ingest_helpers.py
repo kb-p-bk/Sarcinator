@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sarcinator.config import init_project
 from sarcinator.ingest import md_file_to_bundles, md_to_bundles, txt_file_to_bundles, txt_to_bundles
-from sarcinator.services import import_bundle, list_scopes
+from sarcinator.services import import_bundle, list_scopes, search_units
 
 
 def test_txt_to_bundles_cjk_chunking_and_chapters(tmp_path: Path) -> None:
@@ -65,10 +65,8 @@ def test_md_to_bundles_single_and_split(tmp_path: Path) -> None:
     with ctx.connect() as conn:
         res = import_bundle(conn, md_file_to_bundles(md_file, scope_slug="prologue"))
         assert res.units_inserted == 1
-        hit = conn.execute(
-            "SELECT rowid FROM units_fts_trigram WHERE units_fts_trigram MATCH '始まる'"
-        ).fetchall()
-        assert len(hit) == 1
+        hits = search_units(conn, "始まる")
+        assert [u.id for u in hits] == ["prologue.u0001"]
 
 
 def test_unit_sizing_modes_line_whole_and_char_budget() -> None:

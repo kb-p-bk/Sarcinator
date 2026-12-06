@@ -1,12 +1,14 @@
-"""Shared internal helpers across Sarcinator services."""
+"""Shared SQLAlchemy Core helpers across Sarcinator services."""
 
 from __future__ import annotations
 
 import json
-import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy import Column, ColumnElement, Connection, func, insert, or_, select
+
+from sarcinator.db.tables import flag_definitions, scopes, unit_revisions
 from sarcinator.errors import NotFoundError, ValidationError
 from sarcinator.models import FlagDefinition
 
@@ -16,34 +18,31 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def resolve_scope_id(conn: sqlite3.Connection, scope_ref: str | None) -> str | None:
+def resolve_scope_id(conn: Connection, scope_ref: str | None) -> str | None:
     """Resolve a scope slug or id to its canonical scope.id, or None if scope_ref is None."""
     if scope_ref is None:
         return None
     clean = str(scope_ref).strip()
     if not clean:
         return None
-    row = conn.execute(
-        "SELECT id FROM scopes WHERE id = ? OR slug = ?",
-        (clean, clean),
-    ).fetchone()
-    if row is None:
+    val = conn.execute(
+        select(scopes.c.id).where(or_(scopes.c.id == clean, scopes.c.slug == clean))
+    ).scalar_one_or_none()
+    if val is None:
         raise NotFoundError(f"Scope not found: {scope_ref!r}")
-    return str(row["id"])
+    return str(val)
 
 
-def load_flag_map(conn: sqlite3.Connection) -> dict[str, FlagDefinition]:
+def load_flag_map(conn: Connection) -> dict[str, FlagDefinition]:
     """Load all flag definitions indexed by name."""
-    rows = conn.execute(
-        "SELECT name, description, value_type, allowed_values_json, category FROM flag_definitions"
-    ).fetchall()
+    rows = conn.execute(select(flag_definitions)).mappings().fetchall()
     return {
-        row["name"]: FlagDefinition(
-            name=row["name"],
-            description=row["description"],
-            value_type=row["value_type"],
-            allowed_values=json.loads(row["allowed_values_json"]),
-            category=row["category"],
+        str(row["name"]): FlagDefinition(
+            name=str(row["name"]),
+            description=str(row["description"]),
+            value_type=str(row["value_type"]),
+            allowed_values=json.loads(str(row["allowed_values_json"])),
+            category=str(row["category"]),
         )
         for row in rows
     }
@@ -83,7 +82,7 @@ def normalize_unit_flags(raw_flags: Any) -> list[tuple[str, Any, str]]:
 
 
 def validate_and_ensure_flag(
-    conn: sqlite3.Connection,
+    conn: Connection,
     flag_map: dict[str, FlagDefinition],
     flag_name: str,
     value: Any,
@@ -99,11 +98,14 @@ def validate_and_ensure_flag(
         inferred_type = "bool" if isinstance(value, bool) else "string"
         fl = FlagDefinition(name=flag_name, value_type=inferred_type, category="custom")
         conn.execute(
-            """
-            INSERT INTO flag_definitions (name, description, value_type, allowed_values_json, category, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (fl.name, fl.description, fl.value_type, "[]", fl.category, now),
+            insert(flag_definitions).values(
+                name=fl.name,
+                description=fl.description,
+                value_type=fl.value_type,
+                allowed_values_json="[]",
+                category=fl.category,
+                created_at=now,
+            )
         )
         flag_map[flag_name] = fl
         defined_now = 1
@@ -116,7 +118,7 @@ def validate_and_ensure_flag(
 
 
 def append_revision(
-    conn: sqlite3.Connection,
+    conn: Connection,
     *,
     unit_id: str,
     field: str,
@@ -129,33 +131,39 @@ def append_revision(
 ) -> None:
     """Insert a single row into unit_revisions."""
     conn.execute(
-        """
-        INSERT INTO unit_revisions (unit_id, field, old_value, new_value, reason, agent_id, role, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (unit_id, field, old_value, new_value, reason, agent_id, role, created_at),
+        insert(unit_revisions).values(
+            unit_id=unit_id,
+            field=field,
+            old_value=old_value,
+            new_value=new_value,
+            reason=reason,
+            agent_id=agent_id,
+            role=role,
+            created_at=created_at,
+        )
     )
 
 
-def json_extract_filter(column: str, attr_filters: dict[str, Any] | None) -> tuple[list[str], list[Any]]:
-    """Build SQL WHERE clauses and params for attribute JSON equality filters."""
+def json_extract_clauses(
+    column: Column[Any],
+    attr_filters: dict[str, Any] | None,
+) -> list[ColumnElement[bool]]:
+    """Build SQLAlchemy Core WHERE expressions for JSON attribute equality filters."""
     if not attr_filters:
-        return [], []
-    clauses: list[str] = []
-    params: list[Any] = []
+        return []
+    clauses: list[ColumnElement[bool]] = []
     for key, val in attr_filters.items():
         clean_key = str(key).replace('"', '\\"')
         path_expr = f'$."{clean_key}"'
         if val is None:
-            clauses.append(f"json_type({column}, ?) = 'null'")
-            params.append(path_expr)
+            clauses.append(func.json_type(column, path_expr) == "null")
         elif isinstance(val, bool):
-            clauses.append(f"json_extract({column}, ?) = ?")
-            params.extend([path_expr, 1 if val else 0])
+            clauses.append(func.json_extract(column, path_expr) == (1 if val else 0))
         elif isinstance(val, (dict, list)):
-            clauses.append(f"json_extract({column}, ?) = json(?)")
-            params.extend([path_expr, json.dumps(val, ensure_ascii=False)])
+            clauses.append(
+                func.json_extract(column, path_expr)
+                == func.json(json.dumps(val, ensure_ascii=False))
+            )
         else:
-            clauses.append(f"json_extract({column}, ?) = ?")
-            params.extend([path_expr, val])
-    return clauses, params
+            clauses.append(func.json_extract(column, path_expr) == val)
+    return clauses
