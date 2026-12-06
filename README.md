@@ -6,11 +6,11 @@ Sarcinator exposes translation primitives—ordered bilingual units, progress an
 
 ## Capabilities
 
-- **SQLite Source of Truth + Auto-Export**: Stores units, flags, custom attributes, revision history, summaries, entities, and glossary terms in `.sarcinator/sarcinator.db`, and incrementally materializes touched scopes, `glossary.md`, `summaries.md`, and structured JSON files into `exports/`.
-- **Bring-Your-Own Ingestion**: Exposes a canonical JSON/JSONL import contract (`scope.upsert` and `unit.import`) so external parsers/chunkers can feed Sarcinator directly. Optional `.txt` and `.md` starter helpers (`ingest-text`) support `paragraph`, `line`, `char_budget`, and `whole` unit modes.
+- **SQLite Source of Truth + Auto-Export**: Backed by SQLAlchemy Core and `.sarcinator/sarcinator.db`, incrementally materializing touched scopes, `glossary.md`, `summaries.md`, and structured JSON snapshots into `exports/` (with optional inline notes and unit label headings in target exports via `include_notes_in_target` and `target_unit_label_attr`).
+- **Bring-Your-Own Ingestion**: Exposes a canonical JSON/JSONL import contract (`scope.upsert` and `unit.import`) so external parsers/chunkers can feed Sarcinator directly. Optional `.txt` and `.md` starter helpers (`ingest-text`) support `paragraph`, `line`, `char_budget`, and `whole` unit modes, plus `--unit-pattern` regex splitting (with named capture groups extracted as unit attributes).
 - **Zero-Ingestion Memory Mode**: Summaries, entities, and glossary terms have no mandatory dependency on ingested units—an agent can initialize a project and manage a story bible and termbase immediately.
-- **CJK-Ready Retrieval**: Uses dual SQLite FTS5 indexing (`unicode61` and `trigram`, with automatic `LIKE` fallback for 1-2 character CJK queries), longest-match CJK substring glossary scanning, and an extensible `EmbeddingProvider` protocol for semantic search.
-- **Flags, Attributes & Revisions**: Built-in progress/attention flags (`translated`, `reviewed`, `locked`, `needs_revisit`, etc.) plus custom flags and attributes declarable at `init`, import, or runtime, with append-only `unit_revisions` and rollback.
+- **CJK & Inflected-Language Retrieval**: Uses dual SQLite FTS5 indexing (`unicode61` and `trigram`, with automatic `LIKE` fallback for 1-2 character CJK queries), longest-match term/entity scanning supporting CJK substrings, Unicode word boundaries, `*` stem wildcards (e.g. `consul*`, `re* public*`), and `re:` regex aliases, plus an extensible `EmbeddingProvider` protocol for semantic search.
+- **Session Resume, Flags & Revisions**: Built-in progress/attention flags (`translated`, `reviewed`, `locked`, `needs_revisit`, etc.) plus custom flags/attributes, one-call `session_resume` (`sarcinator resume`), `handoff` summaries, `order_by="updated_at_desc"` / `unit_recent_revisions`, and append-only `unit_revisions` with `undo` / `restore` revert modes.
 - **Role-Scoped Access**: Defaults to `admin` for solo workflows; supports scoped roles (`lookahead`, `glossary_curator`, `translator`, `editor`, or custom roles in `sarcinator.toml`) across both CLI and MCP.
 
 ## Requirements
@@ -43,32 +43,38 @@ uv tool install ".[llm]"
 Note: Global options (`--project`, `--role`, `--agent`, `--json`) are placed before the subcommand.
 
 ```bash
-# 1. Initialize a workspace (with optional custom flags/attributes)
+# 1. Initialize a workspace (with optional custom flags/attributes and target export options)
 sarcinator init ./my_novel --source-lang ja --target-lang en \
   --flag "system_msg:LitRPG status window" \
   --attr "speaker:string:narrator"
+# For scholarly/annotated target exports with unit labels & notes:
+# sarcinator init ./brutus --source-lang la --target-lang en --include-notes-in-target --target-label-attr section
 
 # 2a. Import structured JSON/JSONL from your own parser
 sarcinator --project ./my_novel import --file ./chapters.jsonl --on-conflict update
 
-# 2b. Or use the starter .txt / .md helper
+# 2b. Or use the starter .txt / .md helper (optional --unit-pattern preserves internal blank lines)
 sarcinator --project ./my_novel ingest-text ./ch01.txt --scope ch01 --title "Chapter 1"
 
-# 3. Pick up the next untranslated unit and inspect surrounding context
+# 3. Bootstrap a session in one call, or inspect next unit & window
+sarcinator --project ./my_novel --json resume --scope ch01
 sarcinator --project ./my_novel --json unit next --without-flag translated
 sarcinator --project ./my_novel --json unit window ch01.u0001 --before 3 --after 3
 
-# 4. Manage glossary terms and scan text (CJK-safe)
+# 4. Manage glossary terms (supports '*' stem wildcards and 're:' regexes) and scan text
 sarcinator --project ./my_novel term put "魔法学院" --target "Magic Academy" --locked
 sarcinator --project ./my_novel --json term scan --unit ch01.u0001
 
-# 5. Write a translation, mark flags, and search back
+# 5. Write a translation, mark flags, check recent edits, and search back
 sarcinator --project ./my_novel unit put ch01.u0001 \
   --target "They reached the Magic Academy." \
   --flag translated --flag needs_revisit
+sarcinator --project ./my_novel --json unit list --order-by updated_at_desc --limit 5
+sarcinator --project ./my_novel --json unit recent-revisions --limit 10
 sarcinator --project ./my_novel --json search units "Magic Academy"
 
-# 6. Trigger a full manual export (auto-export runs on write by default)
+# 6. Leave a handoff note for the next session and trigger a full manual export if needed
+sarcinator --project ./my_novel summary put --kind handoff --scope ch01 --title "Session 1" --content "Finished u0001; next is u0002."
 sarcinator --project ./my_novel export --all
 ```
 
@@ -180,7 +186,7 @@ sarcinator --project ./my_novel --role editor mcp --transport streamable-http --
 
 ### Agent Skill (`SKILL.md`)
 
-A workspace skill is included at `.agents/skills/sarcinator/SKILL.md` (with detailed CLI/tool examples in `.agents/skills/sarcinator/references/cli_and_tools.md`) to guide agents on composing `unit_window`, `term_scan`, `summary_put`, and revisit flags across both MCP and CLI modes.
+A workspace skill is included at `.agents/skills/sarcinator/SKILL.md` (with detailed CLI/tool examples in `.agents/skills/sarcinator/references/cli_and_tools.md`) to guide agents on composing `session_resume`, `unit_window`, `term_scan`, `summary_put` (`handoff` / `lookahead` / `recap` / `style`), and revisit flags across both MCP and CLI modes.
 
 ## Optional API-Key Runner & Semantic Search
 
