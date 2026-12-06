@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from sarcinator.ingest.common import build_bundle, normalize_newlines, segment_text
+from sarcinator.ingest.common import build_bundle, normalize_newlines, segment_units
 
 
 def txt_to_bundles(
@@ -18,6 +18,7 @@ def txt_to_bundles(
     unit_mode: str = "paragraph",
     min_chars: int | None = None,
     max_chars: int | None = None,
+    unit_pattern: str | None = None,
     chapter_pattern: str | None = None,
     scope_attributes: dict[str, Any] | None = None,
     default_flags: list[str] | dict[str, Any] | None = None,
@@ -32,8 +33,12 @@ def txt_to_bundles(
     )
 
     if not matches:
-        units = segment_text(
-            normalized, unit_mode=unit_mode, min_chars=min_chars, max_chars=max_chars
+        units = segment_units(
+            normalized,
+            unit_mode=unit_mode,
+            min_chars=min_chars,
+            max_chars=max_chars,
+            unit_pattern=unit_pattern,
         )
         return [
             build_bundle(
@@ -63,8 +68,12 @@ def txt_to_bundles(
     bundles: list[dict[str, Any]] = []
     for idx, (sec_title, body) in enumerate(sections, start=1):
         sub_slug = scope_slug if len(sections) == 1 else f"{scope_slug}_{idx:03d}"
-        units = segment_text(
-            body, unit_mode=unit_mode, min_chars=min_chars, max_chars=max_chars
+        units = segment_units(
+            body,
+            unit_mode=unit_mode,
+            min_chars=min_chars,
+            max_chars=max_chars,
+            unit_pattern=unit_pattern,
         )
         bundles.append(
             build_bundle(

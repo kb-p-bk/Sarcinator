@@ -77,14 +77,15 @@ def _is_cjk_char(ch: str) -> bool:
 VALID_UNIT_MODES = ("paragraph", "line", "char_budget", "whole")
 
 
-def segment_text(
+def segment_units(
     text: str,
     *,
     unit_mode: str = "paragraph",
     min_chars: int | None = None,
     max_chars: int | None = None,
-) -> list[str]:
-    """Segment text into units according to unit_mode, min_chars, and max_chars."""
+    unit_pattern: str | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Segment text into (unit_text, extracted_attributes) pairs."""
     if unit_mode not in VALID_UNIT_MODES:
         raise ValidationError(
             f"Invalid unit_mode={unit_mode!r}; expected one of {VALID_UNIT_MODES}"
@@ -94,8 +95,31 @@ def segment_text(
     if not normalized:
         return []
 
+    if unit_pattern:
+        try:
+            pat = re.compile(unit_pattern, flags=re.MULTILINE)
+        except re.error as exc:
+            raise ValidationError(f"Invalid unit_pattern {unit_pattern!r}: {exc}") from exc
+        matches = list(pat.finditer(normalized))
+        if matches:
+            results: list[tuple[str, dict[str, Any]]] = []
+            if matches[0].start() > 0:
+                preamble = normalized[: matches[0].start()].strip()
+                if preamble:
+                    for ch in chunk_paragraph(preamble, max_chars=max_chars):
+                        results.append((ch, {}))
+            for i, m in enumerate(matches):
+                end = matches[i + 1].start() if i + 1 < len(matches) else len(normalized)
+                block = normalized[m.start() : end].strip()
+                if not block:
+                    continue
+                attrs = {k: v for k, v in m.groupdict().items() if v is not None}
+                for ch in chunk_paragraph(block, max_chars=max_chars):
+                    results.append((ch, dict(attrs)))
+            return results
+
     if unit_mode == "whole":
-        return [normalized]
+        return [(normalized, {})]
 
     if unit_mode == "line":
         raw_pieces = [ln.strip() for ln in normalized.split("\n") if ln.strip()]
@@ -107,13 +131,34 @@ def segment_text(
         pieces.extend(chunk_paragraph(piece, max_chars=max_chars))
 
     if unit_mode == "char_budget" or (min_chars is not None and min_chars > 0):
-        return _pack_pieces(
+        pieces = _pack_pieces(
             pieces,
             min_chars=min_chars or 0,
             max_chars=max_chars,
             separator="\n" if unit_mode == "line" else "\n\n",
         )
-    return pieces
+    return [(p, {}) for p in pieces]
+
+
+def segment_text(
+    text: str,
+    *,
+    unit_mode: str = "paragraph",
+    min_chars: int | None = None,
+    max_chars: int | None = None,
+    unit_pattern: str | None = None,
+) -> list[str]:
+    """Segment text into units according to unit_mode, min_chars, max_chars, and unit_pattern."""
+    return [
+        txt
+        for txt, _ in segment_units(
+            text,
+            unit_mode=unit_mode,
+            min_chars=min_chars,
+            max_chars=max_chars,
+            unit_pattern=unit_pattern,
+        )
+    ]
 
 
 def _pack_pieces(
@@ -148,7 +193,7 @@ def _pack_pieces(
 def build_bundle(
     *,
     scope_slug: str,
-    unit_texts: list[str],
+    unit_texts: list[str | tuple[str, dict[str, Any]]],
     title: str = "",
     kind: str = "chapter",
     seq: int | None = None,
@@ -171,13 +216,18 @@ def build_bundle(
         scope_obj["seq"] = seq
 
     units: list[dict[str, Any]] = []
-    for idx, src in enumerate(unit_texts, start=1):
+    for idx, item in enumerate(unit_texts, start=1):
+        if isinstance(item, tuple):
+            src, item_attrs = item
+        else:
+            src, item_attrs = item, {}
         entry: dict[str, Any] = {
             "seq": idx,
             "source_text": src,
         }
-        if default_attributes:
-            entry["attributes"] = dict(default_attributes)
+        merged_attrs = {**(default_attributes or {}), **item_attrs}
+        if merged_attrs:
+            entry["attributes"] = merged_attrs
         if default_flags:
             entry["flags"] = (
                 list(default_flags)

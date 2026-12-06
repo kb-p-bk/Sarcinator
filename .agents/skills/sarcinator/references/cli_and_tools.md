@@ -33,6 +33,12 @@ sarcinator --project <dir> --json summary put --kind lookahead --scope ch02 --ti
 sarcinator --project <dir> --json export --all
 ```
 
+### Glossary Inflection Patterns (`aliases`)
+For inflected languages (Latin, Greek, etc.), `term_put(..., aliases=[...])` supports:
+- **Stem wildcards (`*`):** `"consul*"` matches `consul`, `consulis`, `consulem`, `consulibus`; multi-word `"re* public*"` matches `res publica`, `rei publicae`, `rem publicam`, `re publica`.
+- **Regex (`re:...`):** `"re:pontif(?:ex|ic\\w*)"` for irregular stems.
+- Spaced scripts (including diacritics) automatically enforce Unicode word boundaries so `res` will not match inside `praesertim` or `oratores`.
+
 ## Canonical JSON Import Shape
 
 External parsers feed `unit_import` or `sarcinator import --file <path.json|jsonl>`:

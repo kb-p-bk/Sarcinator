@@ -61,7 +61,12 @@ class ExportProjector:
             written.append(
                 _write_text(
                     self.output_dir / "target" / f"{fname}.md",
-                    render_scope_target_md(scope, units),
+                    render_scope_target_md(
+                        scope,
+                        units,
+                        include_notes=self.ctx.config.export.include_notes_in_target,
+                        unit_label_attr=self.ctx.config.export.target_unit_label_attr,
+                    ),
                 )
             )
         if "md_bilingual" in self.formats:

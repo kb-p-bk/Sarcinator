@@ -94,6 +94,8 @@ class ExportConfig:
     mode: str = "on_write"  # "on_write" | "manual"
     formats: list[str] = field(default_factory=lambda: ["md_target", "md_bilingual", "json"])
     output_dir: str = "exports"
+    include_notes_in_target: bool = False
+    target_unit_label_attr: str = ""
 
 
 @dataclass(slots=True)

@@ -5,15 +5,28 @@ from __future__ import annotations
 from sarcinator.models import Entity, EntityState, GlossaryTerm, Scope, Summary, Unit
 
 
-def render_scope_target_md(scope: Scope, units: list[Unit]) -> str:
-    """Render clean target-language reading Markdown for a scope."""
+def render_scope_target_md(
+    scope: Scope,
+    units: list[Unit],
+    *,
+    include_notes: bool = False,
+    unit_label_attr: str = "",
+) -> str:
+    """Render target-language reading Markdown for a scope, optionally including labels and notes."""
     heading = scope.title or scope.slug
     lines: list[str] = [f"# {heading}", ""]
     for u in units:
-        if u.target_text.strip():
-            lines.append(u.target_text.strip())
-        else:
-            lines.append(f"_[Untranslated: {u.id}]_")
+        body = u.target_text.strip() if u.target_text.strip() else f"_[Untranslated: {u.id}]_"
+        if unit_label_attr and unit_label_attr in u.attributes:
+            label = str(u.attributes[unit_label_attr]).strip()
+            if label and not body.startswith(f"[{label}]"):
+                lines.append(f"### [{label}]")
+                lines.append("")
+        lines.append(body)
+        if include_notes and u.notes.strip():
+            lines.append("")
+            for note_line in u.notes.strip().splitlines():
+                lines.append(f"> {note_line}" if note_line.strip() else ">")
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 

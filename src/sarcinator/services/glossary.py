@@ -17,7 +17,7 @@ from sarcinator.services._shared import resolve_scope_id, utc_now
 from sarcinator.services.memory import list_entities
 from sarcinator.services.units import get_unit_window
 
-_ASCII_WORD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_ \-'’]*[A-Za-z0-9]$|^[A-Za-z0-9]$")
+_CJK_SCRIPT_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
 
 
 def row_to_term(row: Any) -> GlossaryTerm:
@@ -233,13 +233,52 @@ def lock_term(
     return get_term(conn, term.id)
 
 
+def _is_word_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
 def _find_spans(haystack: str, needle: str, *, case_sensitive: bool) -> list[tuple[int, int]]:
-    """Find all match spans (start, end) for needle in haystack (CJK-safe + Latin word-boundary)."""
+    """
+    Find match spans (start, end) for a glossary surface form in haystack.
+
+    Supports:
+    - `re:<pattern>` for explicit regex matching
+    - `*` wildcards inside non-CJK terms (e.g. `consul*`, `re* public*`) for inflectional stems
+    - Unicode word boundaries (`(?<!\\w)...(?!\\w)`) for Latin/spaced scripts (including diacritics)
+    - Unspaced substring matching for CJK scripts
+    """
     if not needle:
         return []
     flags = 0 if case_sensitive else re.IGNORECASE
-    if _ASCII_WORD_RE.match(needle):
-        pattern = rf"(?<![A-Za-z0-9_]){re.escape(needle)}(?![A-Za-z0-9_])"
+
+    if needle.startswith("re:"):
+        raw_pattern = needle[3:]
+        if not raw_pattern:
+            return []
+        try:
+            compiled = re.compile(raw_pattern, flags=flags)
+        except re.error as exc:
+            raise ValidationError(f"Invalid glossary regex {needle!r}: {exc}") from exc
+        return [(m.start(), m.end()) for m in compiled.finditer(haystack) if m.end() > m.start()]
+
+    is_cjk = bool(_CJK_SCRIPT_RE.search(needle))
+
+    if "*" in needle and not is_cjk:
+        parts = [re.escape(part) for part in needle.split("*")]
+        core = r"\w*".join(parts)
+        prefix = r"(?<!\w)" if (needle[0] == "*" or _is_word_char(needle[0])) else ""
+        suffix = r"(?!\w)" if (needle[-1] == "*" or _is_word_char(needle[-1])) else ""
+        pattern = f"{prefix}{core}{suffix}"
+        return [
+            (m.start(), m.end())
+            for m in re.finditer(pattern, haystack, flags=flags)
+            if m.end() > m.start()
+        ]
+
+    if not is_cjk and any(ch.isalnum() for ch in needle):
+        prefix = r"(?<!\w)" if _is_word_char(needle[0]) else ""
+        suffix = r"(?!\w)" if _is_word_char(needle[-1]) else ""
+        pattern = f"{prefix}{re.escape(needle)}{suffix}"
         return [(m.start(), m.end()) for m in re.finditer(pattern, haystack, flags=flags)]
 
     src = haystack if case_sensitive else haystack.casefold()
@@ -260,31 +299,34 @@ def _longest_match_scan(
     haystack: str,
     candidates: list[tuple[str, str, bool, Any]],
 ) -> list[dict[str, Any]]:
-    """Scan haystack using longest-first surface matching."""
-    ordered = sorted(candidates, key=lambda c: len(c[1]), reverse=True)
+    """Scan haystack greedily preferring the longest matched text spans."""
+    raw_matches: list[tuple[int, int, str, str, Any]] = []
+    for item_id, surface, case_sens, payload in candidates:
+        for s, e in _find_spans(haystack, surface, case_sensitive=case_sens):
+            raw_matches.append((s, e, item_id, haystack[s:e], payload))
+
+    raw_matches.sort(key=lambda m: (-(m[1] - m[0]), m[0]))
     occupied: list[tuple[int, int]] = []
     hits_by_id: dict[str, dict[str, Any]] = {}
 
     def _overlaps(a: int, b: int) -> bool:
         return any(not (b <= s or a >= e) for s, e in occupied)
 
-    for item_id, surface, case_sens, payload in ordered:
-        spans = _find_spans(haystack, surface, case_sensitive=case_sens)
-        fresh_spans = [(s, e) for s, e in spans if not _overlaps(s, e)]
-        if not fresh_spans:
+    for s, e, item_id, matched_text, payload in raw_matches:
+        if _overlaps(s, e):
             continue
-        occupied.extend(fresh_spans)
+        occupied.append((s, e))
         bucket = hits_by_id.get(item_id)
         if bucket is None:
             hits_by_id[item_id] = {
                 "item": payload,
-                "matched_forms": [surface],
-                "count": len(fresh_spans),
+                "matched_forms": [matched_text],
+                "count": 1,
             }
         else:
-            if surface not in bucket["matched_forms"]:
-                bucket["matched_forms"].append(surface)
-            bucket["count"] += len(fresh_spans)
+            if matched_text not in bucket["matched_forms"]:
+                bucket["matched_forms"].append(matched_text)
+            bucket["count"] += 1
 
     return sorted(hits_by_id.values(), key=lambda h: (-h["count"], h["matched_forms"][0]))
 

@@ -182,3 +182,79 @@ def test_export_projector_incremental_and_zero_units(tmp_path: Path) -> None:
         assert not (manual_dir / "exports" / "glossary.md").exists()
         assert len(proj_manual.export_all(conn)) > 0
         assert (manual_dir / "exports" / "glossary.md").is_file()
+
+
+def test_latin_word_boundaries_stem_wildcards_and_regex(tmp_path: Path) -> None:
+    ctx = init_project(tmp_path, source_lang="la", target_lang="en")
+    with ctx.connect() as conn:
+        put_term(conn, source_term="res", target_term="matter / state")
+        put_term(
+            conn,
+            source_term="res publica",
+            aliases=["re* public*"],
+            target_term="the Republic",
+        )
+        put_term(conn, source_term="consul", aliases=["consul*"], target_term="consul")
+        put_term(
+            conn,
+            source_term="pontifex",
+            aliases=[r"re:pontif(?:ex|ic\w*)"],
+            target_term="pontiff",
+        )
+        put_term(conn, source_term="fīlius", target_term="son")
+
+        # "res" must NOT match inside praesertim / maiores / mores / oratores;
+        # "re* public*" must match inflected "rem publicam" and "rei publicae" and outrank "res".
+        passage = (
+            "Praesertim cum maiores et oratores mores servent, "
+            "consulem et consulibus atque pontificis filius rem publicam "
+            "et rei publicae fīlius defendunt; res est magna."
+        )
+        scan = scan_terms(conn, text=passage)
+        by_source = {h["term"].source_term: h for h in scan["terms"]}
+
+        assert by_source["res"]["count"] == 1
+        assert by_source["res publica"]["count"] == 2
+        assert set(by_source["res publica"]["matched_forms"]) == {"rem publicam", "rei publicae"}
+        assert by_source["consul"]["count"] == 2
+        assert by_source["pontifex"]["count"] == 1
+        assert by_source["fīlius"]["count"] == 1
+
+
+def test_export_target_notes_and_section_labels(tmp_path: Path) -> None:
+    ctx = init_project(
+        tmp_path,
+        source_lang="la",
+        target_lang="en",
+        include_notes_in_target=True,
+        target_unit_label_attr="section",
+    )
+    proj = ExportProjector(ctx)
+    with ctx.connect() as conn:
+        import_bundle(
+            conn,
+            {
+                "scope": {"slug": "brutus", "title": "Cicero: Brutus"},
+                "units": [
+                    {
+                        "source_text": "[58] First section.",
+                        "target_text": "First translated section.",
+                        "notes": "See Ennius fragment.\nKeep 'consul' literal.",
+                        "attributes": {"section": "58"},
+                    },
+                    {
+                        "source_text": "[59] Second section.",
+                        "target_text": "[59] Already prefixed section.",
+                        "notes": "No duplicate label here.",
+                        "attributes": {"section": "59"},
+                    },
+                ],
+            },
+        )
+        proj.export_scope(conn, "brutus")
+
+    target_md = (tmp_path / "exports" / "target" / "brutus.md").read_text(encoding="utf-8")
+    assert "### [58]\n\nFirst translated section.\n\n> See Ennius fragment.\n> Keep 'consul' literal." in target_md
+    assert "### [59]" not in target_md
+    assert "[59] Already prefixed section.\n\n> No duplicate label here." in target_md
+

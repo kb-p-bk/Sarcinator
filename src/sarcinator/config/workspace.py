@@ -96,6 +96,8 @@ def init_project(
     extra_flags: list[FlagDefinition] | None = None,
     extra_attrs: list[AttrDefinition] | None = None,
     export_mode: str = "on_write",
+    include_notes_in_target: bool = False,
+    target_unit_label_attr: str = "",
     overwrite: bool = False,
 ) -> ProjectContext:
     """Initialize a new Sarcinator project in root."""
@@ -123,7 +125,11 @@ def init_project(
         source_lang=source_lang.strip(),
         target_lang=target_lang.strip(),
         project_name=project_name.strip() or project_root.name,
-        export=ExportConfig(mode=export_mode),
+        export=ExportConfig(
+            mode=export_mode,
+            include_notes_in_target=include_notes_in_target,
+            target_unit_label_attr=target_unit_label_attr.strip(),
+        ),
         roles={k: list(v) for k, v in DEFAULT_ROLES.items()},
         flags=flags,
         attributes=attrs,

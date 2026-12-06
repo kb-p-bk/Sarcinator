@@ -119,6 +119,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--target-lang", required=True, help="Target language code (e.g. en)")
     p_init.add_argument("--name", default="", help="Project display name")
     p_init.add_argument("--export-mode", choices=["on_write", "manual"], default="on_write")
+    p_init.add_argument("--include-notes-in-target", action="store_true", help="Render unit notes in target Markdown exports")
+    p_init.add_argument("--target-label-attr", default="", help="Optional unit attribute name rendered as heading in target exports")
     p_init.add_argument("--flag", action="append", help="Custom flag spec 'name[:description]'")
     p_init.add_argument("--attr", action="append", help="Custom attr spec 'name[:type[:default]]'")
     p_init.add_argument("--overwrite", action="store_true")
@@ -182,6 +184,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ing.add_argument("--split-headings", action="store_true")
     p_ing.add_argument("--heading-level", type=int, default=1)
     p_ing.add_argument("--chapter-pattern", default=None)
+    p_ing.add_argument("--unit-pattern", default=None, help="Regex marking unit boundaries (supports named groups as unit attributes)")
     p_ing.add_argument("--flag", action="append")
     p_ing.add_argument("--attr", action="append")
     p_ing.add_argument("--on-conflict", choices=["error", "skip", "update"], default="error")
@@ -432,6 +435,8 @@ def _dispatch(args: argparse.Namespace) -> Any:
             extra_flags=extra_flags,
             extra_attrs=extra_attrs,
             export_mode=args.export_mode,
+            include_notes_in_target=args.include_notes_in_target,
+            target_unit_label_attr=args.target_label_attr,
             overwrite=args.overwrite,
         )
         return {
@@ -575,6 +580,7 @@ def _dispatch(args: argparse.Namespace) -> Any:
                 unit_mode=args.mode,
                 min_chars=args.min_chars,
                 max_chars=args.max_chars,
+                unit_pattern=args.unit_pattern,
                 default_flags=default_flags,
                 default_attributes=default_attrs,
             )
@@ -586,6 +592,7 @@ def _dispatch(args: argparse.Namespace) -> Any:
                 unit_mode=args.mode,
                 min_chars=args.min_chars,
                 max_chars=args.max_chars,
+                unit_pattern=args.unit_pattern,
                 chapter_pattern=args.chapter_pattern,
                 default_flags=default_flags,
                 default_attributes=default_attrs,

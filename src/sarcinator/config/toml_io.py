@@ -38,6 +38,8 @@ def dump_config_toml(config: ProjectConfig) -> str:
         f"mode = {_toml_str(config.export.mode)}",
         f"formats = {_toml_list(config.export.formats)}",
         f"output_dir = {_toml_str(config.export.output_dir)}",
+        f"include_notes_in_target = {'true' if config.export.include_notes_in_target else 'false'}",
+        f"target_unit_label_attr = {_toml_str(config.export.target_unit_label_attr)}",
         "",
         "[roles]",
     ]
@@ -92,6 +94,8 @@ def load_config(project_root: Path | str) -> ProjectConfig:
         mode=str(exp_raw.get("mode", "on_write")),
         formats=list(exp_raw.get("formats", ["md_target", "md_bilingual", "json"])),
         output_dir=str(exp_raw.get("output_dir", "exports")),
+        include_notes_in_target=bool(exp_raw.get("include_notes_in_target", False)),
+        target_unit_label_attr=str(exp_raw.get("target_unit_label_attr", "")),
     )
 
     roles_raw = raw.get("roles", {})

@@ -97,3 +97,26 @@ def test_unit_sizing_modes_line_whole_and_char_budget() -> None:
     assert texts[0] == "A.\n\nB.\n\nC."
     assert texts[1] == "Short para."
 
+
+def test_unit_pattern_preserves_internal_blank_lines_and_extracts_attrs() -> None:
+    cicero_sample = (
+        "[58] Intro prose before verse:\n\n"
+        "Orator vehemens.\n\n"
+        "Closing prose of section 58.\n"
+        "[59] Next section with [et] brackets and * * * lacuna."
+    )
+    bundles = txt_to_bundles(
+        cicero_sample,
+        scope_slug="brutus",
+        title="Brutus",
+        unit_pattern=r"^\[(?P<section>\d+)\]",
+    )
+    units = bundles[0]["units"]
+    assert len(units) == 2
+    assert units[0]["attributes"] == {"section": "58"}
+    assert "Orator vehemens." in units[0]["source_text"]
+    assert "Closing prose of section 58." in units[0]["source_text"]
+    assert units[1]["attributes"] == {"section": "59"}
+    assert units[1]["source_text"].startswith("[59] Next section")
+
+

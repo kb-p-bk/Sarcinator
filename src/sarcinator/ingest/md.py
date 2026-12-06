@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from sarcinator.ingest.common import build_bundle, normalize_newlines, segment_text
+from sarcinator.ingest.common import build_bundle, normalize_newlines, segment_units
 
 _ATX_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 
@@ -22,6 +22,7 @@ def md_to_bundles(
     unit_mode: str = "paragraph",
     min_chars: int | None = None,
     max_chars: int | None = None,
+    unit_pattern: str | None = None,
     scope_attributes: dict[str, Any] | None = None,
     default_flags: list[str] | dict[str, Any] | None = None,
     default_attributes: dict[str, Any] | None = None,
@@ -43,11 +44,12 @@ def md_to_bundles(
                 continue
             body_lines.append(line)
 
-        units = segment_text(
+        units = segment_units(
             "\n".join(body_lines),
             unit_mode=unit_mode,
             min_chars=min_chars,
             max_chars=max_chars,
+            unit_pattern=unit_pattern,
         )
         return [
             build_bundle(
@@ -82,11 +84,12 @@ def md_to_bundles(
     bundles: list[dict[str, Any]] = []
     for idx, (sec_title, sec_lines) in enumerate(sections, start=1):
         sub_slug = scope_slug if len(sections) == 1 else f"{scope_slug}_{idx:03d}"
-        units = segment_text(
+        units = segment_units(
             "\n".join(sec_lines),
             unit_mode=unit_mode,
             min_chars=min_chars,
             max_chars=max_chars,
+            unit_pattern=unit_pattern,
         )
         bundles.append(
             build_bundle(
