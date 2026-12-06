@@ -172,6 +172,28 @@ For clients that connect over HTTP instead of `stdio`:
 sarcinator --project ./my_novel --role editor mcp --transport streamable-http --host 127.0.0.1 --port 8000
 ```
 
+## Optional API-Key Runner
+
+If you prefer running an agent directly with an API key (instead of via Antigravity/Kiro/MCP), use `sarcinator ... run`. It runs a role-scoped tool-calling loop over the exact same capabilities (`openai` supports any OpenAI-compatible endpoint such as OpenRouter or Ollama; `anthropic` and `gemini` are also supported):
+
+```bash
+# Look-ahead pass with OpenAI-compatible API
+export SARCINATOR_API_KEY="sk-..."
+sarcinator --project ./my_novel --role lookahead --json run \
+  --provider openai --model gpt-4.1-mini \
+  --task "Read ch01 units and write a lookahead summary."
+
+# Translator pass with Anthropic or Gemini
+sarcinator --project ./my_novel --role translator --json run \
+  --provider anthropic --model claude-sonnet-4-5 \
+  --task "Translate the next 5 untranslated units in ch01 and scan glossary terms first."
+
+# Local Ollama endpoint (no API key needed when --base-url is passed)
+sarcinator --project ./my_novel --role translator --json run \
+  --provider openai --base-url http://localhost:11434/v1 --model qwen2.5:14b \
+  --task "Translate ch01.u0001 and flag uncertain honorifics with needs_revisit."
+```
+
 ## Built-in Role Presets
 
 Roles are configured in `sarcinator.toml` under `[roles]` and can be customized per project:

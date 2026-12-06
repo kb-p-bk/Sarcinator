@@ -375,6 +375,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_mcp.add_argument("--host", default="127.0.0.1")
     p_mcp.add_argument("--port", type=int, default=8000)
 
+    # run (optional API-key runner)
+    p_run = sub.add_parser("run", help="Run a role-scoped agent loop using an LLM API key")
+    task_grp = p_run.add_mutually_exclusive_group(required=True)
+    task_grp.add_argument("--task", default=None, help="Task instructions for the agent")
+    task_grp.add_argument("--task-file", default=None, help="Path to a text/markdown task prompt")
+    p_run.add_argument(
+        "--provider",
+        choices=["openai", "anthropic", "gemini"],
+        default="openai",
+        help="LLM API provider (openai covers OpenAI-compatible endpoints like OpenRouter/Ollama)",
+    )
+    p_run.add_argument("--model", required=True, help="Model identifier")
+    p_run.add_argument(
+        "--api-key",
+        default=None,
+        help="API key (defaults to SARCINATOR_API_KEY or provider env var)",
+    )
+    p_run.add_argument("--base-url", default=None, help="Custom API base URL")
+    p_run.add_argument("--system", default=None, help="Custom system prompt override")
+    p_run.add_argument("--max-steps", type=int, default=25)
+    p_run.add_argument("--temperature", type=float, default=0.2)
+    p_run.add_argument("--timeout", type=float, default=120.0)
+
     return parser
 
 
@@ -414,6 +437,36 @@ def _dispatch(args: argparse.Namespace) -> Any:
             port=args.port,
         )
         return None
+
+    if args.command == "run":
+        from sarcinator.adapters.runner import AgentRunner, create_llm_client
+        from sarcinator.gateway import to_plain
+
+        ctx = ProjectContext.open(args.project)
+        role = args.role or os.environ.get("SARCINATOR_ROLE", "admin")
+        agent = args.agent or os.environ.get("SARCINATOR_AGENT", f"runner:{role}")
+        task_text = (
+            Path(args.task_file).read_text(encoding="utf-8")
+            if args.task_file
+            else str(args.task)
+        )
+        client = create_llm_client(
+            args.provider,
+            model=args.model,
+            api_key=args.api_key,
+            base_url=args.base_url,
+            temperature=args.temperature,
+            timeout=args.timeout,
+        )
+        runner = AgentRunner(
+            ctx,
+            client,
+            role=role,
+            agent_id=agent,
+            system_prompt=args.system,
+            max_steps=args.max_steps,
+        )
+        return to_plain(runner.run(task_text))
 
     gw = _open_gateway(args)
 
