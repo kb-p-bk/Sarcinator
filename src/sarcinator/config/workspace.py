@@ -105,6 +105,12 @@ def _merge_flag_defs(extra_flags: list[FlagDefinition] | None) -> list[FlagDefin
     return list(by_name.values())
 
 
+def _normalize_str_list(val: str | list[str] | None) -> list[str]:
+    if isinstance(val, str):
+        return [val.strip()] if val.strip() else []
+    return [str(k).strip() for k in (val or []) if str(k).strip()]
+
+
 def init_project(
     root: Path | str,
     source_lang: str,
@@ -119,6 +125,8 @@ def init_project(
     include_flag_notes_in_bilingual: bool = False,
     target_unit_label_attr: str = "",
     target_summary_kinds: str | list[str] | None = None,
+    inline_target_summary_kinds: str | list[str] | None = None,
+    target_summary_links: bool = False,
     overwrite: bool = False,
 ) -> ProjectContext:
     """Initialize a new Sarcinator project in root."""
@@ -142,11 +150,6 @@ def init_project(
 
     flags = _merge_flag_defs(extra_flags)
     attrs = list(extra_attrs or [])
-    summary_kinds = (
-        ([target_summary_kinds.strip()] if target_summary_kinds.strip() else [])
-        if isinstance(target_summary_kinds, str)
-        else [str(k).strip() for k in (target_summary_kinds or []) if str(k).strip()]
-    )
     config = ProjectConfig(
         source_lang=source_lang.strip(),
         target_lang=target_lang.strip(),
@@ -157,7 +160,9 @@ def init_project(
             include_flag_notes_in_target=include_flag_notes_in_target,
             include_flag_notes_in_bilingual=include_flag_notes_in_bilingual,
             target_unit_label_attr=target_unit_label_attr.strip(),
-            target_summary_kinds=summary_kinds,
+            target_summary_kinds=_normalize_str_list(target_summary_kinds),
+            inline_target_summary_kinds=_normalize_str_list(inline_target_summary_kinds),
+            target_summary_links=target_summary_links,
         ),
         roles={k: list(v) for k, v in DEFAULT_ROLES.items()},
         flags=flags,

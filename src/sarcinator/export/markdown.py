@@ -15,6 +15,17 @@ def _collect_flag_note_lines(u: Unit) -> list[str]:
     return out
 
 
+def _format_inline_summary(summary: Summary) -> str:
+    body = summary.content.strip()
+    stripped = body.lstrip()
+    if stripped.startswith("# "):
+        return "## " + stripped[2:]
+    if stripped.startswith("## "):
+        return body
+    heading = summary.title.strip() or summary.kind.replace("_", " ").title()
+    return f"## {heading}\n\n{body}"
+
+
 def render_scope_target_md(
     scope: Scope,
     units: list[Unit],
@@ -22,10 +33,23 @@ def render_scope_target_md(
     include_notes: bool = False,
     include_flag_notes: bool = False,
     unit_label_attr: str = "",
+    companion_links: list[tuple[str, str]] | None = None,
+    inline_summaries: list[Summary] | None = None,
 ) -> str:
-    """Render target-language reading Markdown for a scope, optionally including labels and notes."""
+    """Render target-language reading Markdown for a scope, optionally including links, inline summaries, labels, and notes."""
     heading = scope.title or scope.slug
     lines: list[str] = [f"# {heading}", ""]
+    if companion_links:
+        for label, filename in companion_links:
+            lines.append(f"- [{label}](./{filename})")
+        lines.append("")
+    if inline_summaries:
+        for s in inline_summaries:
+            lines.append(_format_inline_summary(s))
+            lines.append("")
+        if units:
+            lines.append("---")
+            lines.append("")
     for u in units:
         body = u.target_text.strip() if u.target_text.strip() else f"_[Untranslated: {u.id}]_"
         if unit_label_attr and unit_label_attr in u.attributes:

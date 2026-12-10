@@ -50,7 +50,9 @@ For inflected languages (Latin, Greek, etc.), `term_put(..., aliases=[...])` sup
 - `include_notes_in_target = true|false` (renders `unit.notes` as `> ` blockquotes in `exports/target/<scope>.md`)
 - `include_flag_notes_in_target = true|false` and `include_flag_notes_in_bilingual = true|false` (surface non-empty flag notes such as `source_typo` / `textual_crux` without duplicating into `unit.notes`; `sarcinator.toml` edits hot-reload automatically on export or `project_info`)
 - `target_unit_label_attr = "<attr>"` (renders section/unit headings in target exports)
-- `target_summary_kinds = ["introduction", "translator_approach"]` (exports matching SQLite `summary_put` entries as companion Markdown files next to `exports/target/<scope>.md` without altering the translated scope file or unit counts)
+- `target_summary_kinds = ["introduction", "translator_approach"]` (exports matching SQLite `summary_put` entries as companion Markdown files next to `exports/target/<scope>.md` without altering the translated scope file or unit counts; named by explicit `summary_id` when not `sum_*`, else unique `kind`, else lowercased `title`)
+- `target_summary_links = true|false` (adds clickable `./<companion>.md` navigation links right below `# <Scope Title>` in `exports/target/<scope>.md`)
+- `inline_target_summary_kinds = ["translator_approach", "introduction"]` (embeds matching SQLite summaries in that order at the top of `exports/target/<scope>.md` while keeping bilingual/JSON exports 1:1)
 
 ## Canonical JSON Import Shape
 

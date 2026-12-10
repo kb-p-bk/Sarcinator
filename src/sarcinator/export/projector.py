@@ -22,7 +22,7 @@ from sarcinator.export.markdown import (
     render_scope_target_md,
     render_summary_companion_md,
 )
-from sarcinator.models import Scope
+from sarcinator.models import Scope, Summary
 from sarcinator.services.glossary import list_terms
 from sarcinator.services.importer import get_scope, list_attrs, list_flags, list_scopes
 from sarcinator.services.memory import list_entities, list_entity_states, list_summaries
@@ -58,6 +58,63 @@ class ExportProjector:
     def _scopes_by_id(self, conn: Connection) -> dict[str, Scope]:
         return {s.id: s for s in list_scopes(conn)}
 
+    def _plan_companion_summaries(
+        self,
+        summaries: list[Summary],
+        scopes_by_id: dict[str, Scope],
+    ) -> list[tuple[Summary, str]]:
+        target_kinds = [
+            k.strip() for k in self.ctx.config.export.target_summary_kinds if k.strip()
+        ]
+        if not target_kinds:
+            return []
+        kind_order = {k: i for i, k in enumerate(target_kinds)}
+        selected = [s for s in summaries if s.kind in kind_order]
+        selected.sort(key=lambda s: kind_order[s.kind])
+        kind_counts: dict[str, int] = {}
+        for s in selected:
+            kind_counts[s.kind] = kind_counts.get(s.kind, 0) + 1
+        scope_stems = {_safe_filename(sc.slug) for sc in scopes_by_id.values()}
+        used_names = set(scope_stems)
+        planned: list[tuple[Summary, str]] = []
+        for s in selected:
+            if not s.id.startswith("sum_"):
+                base = _safe_filename(s.id)
+            elif kind_counts.get(s.kind, 0) == 1:
+                base = _safe_filename(s.kind)
+            else:
+                base = _safe_filename(s.title.lower()) if s.title.strip() else _safe_filename(s.id)
+            stem = base
+            if stem in used_names:
+                suffix = 2
+                candidate = f"{base}-companion" if base in scope_stems else f"{base}-{suffix}"
+                while candidate in used_names:
+                    suffix += 1
+                    candidate = f"{base}-{suffix}"
+                stem = candidate
+            used_names.add(stem)
+            planned.append((s, stem))
+        return planned
+
+    def _select_inline_summaries(
+        self,
+        summaries: list[Summary],
+        scope_id: str,
+    ) -> list[Summary]:
+        inline_kinds = [
+            k.strip() for k in self.ctx.config.export.inline_target_summary_kinds if k.strip()
+        ]
+        if not inline_kinds:
+            return []
+        kind_order = {k: i for i, k in enumerate(inline_kinds)}
+        matching = [
+            s
+            for s in summaries
+            if s.kind in kind_order and (s.scope_id is None or s.scope_id == scope_id)
+        ]
+        matching.sort(key=lambda s: kind_order[s.kind])
+        return matching
+
     def export_scope(self, conn: Connection, scope_ref: str) -> list[Path]:
         """Export a single scope's target MD, bilingual MD, and JSON files."""
         self._sync_config()
@@ -67,6 +124,29 @@ class ExportProjector:
         written: list[Path] = []
 
         if "md_target" in self.formats:
+            inline_sums: list[Summary] = []
+            companion_links: list[tuple[str, str]] = []
+            need_summaries = bool(
+                self.ctx.config.export.inline_target_summary_kinds
+                or (
+                    self.ctx.config.export.target_summary_links
+                    and self.ctx.config.export.target_summary_kinds
+                )
+            )
+            if need_summaries:
+                all_summaries = list_summaries(conn, limit=1_000_000)
+                inline_sums = self._select_inline_summaries(all_summaries, scope.id)
+                if self.ctx.config.export.target_summary_links:
+                    inlined_ids = {s.id for s in inline_sums}
+                    planned = self._plan_companion_summaries(
+                        all_summaries, self._scopes_by_id(conn)
+                    )
+                    for s, stem in planned:
+                        if s.id in inlined_ids:
+                            continue
+                        if s.scope_id is None or s.scope_id == scope.id:
+                            label = s.title.strip() or s.kind.replace("_", " ").title()
+                            companion_links.append((label, f"{stem}.md"))
             written.append(
                 _write_text(
                     self.output_dir / "target" / f"{fname}.md",
@@ -76,6 +156,8 @@ class ExportProjector:
                         include_notes=self.ctx.config.export.include_notes_in_target,
                         include_flag_notes=self.ctx.config.export.include_flag_notes_in_target,
                         unit_label_attr=self.ctx.config.export.target_unit_label_attr,
+                        companion_links=companion_links or None,
+                        inline_summaries=inline_sums or None,
                     ),
                 )
             )
@@ -143,30 +225,8 @@ class ExportProjector:
                     to_json_text(serialize_memory(summaries, entities, states_by_entity)),
                 )
             )
-        target_kinds = {k.strip() for k in self.ctx.config.export.target_summary_kinds if k.strip()}
-        if target_kinds and "md_target" in self.formats:
-            selected = [s for s in summaries if s.kind in target_kinds]
-            kind_counts: dict[str, int] = {}
-            for s in selected:
-                kind_counts[s.kind] = kind_counts.get(s.kind, 0) + 1
-            scope_stems = {_safe_filename(sc.slug) for sc in scopes_by_id.values()}
-            used_names = set(scope_stems)
-            for s in selected:
-                if not s.id.startswith("sum_"):
-                    base = _safe_filename(s.id)
-                elif kind_counts.get(s.kind, 0) == 1:
-                    base = _safe_filename(s.kind)
-                else:
-                    base = _safe_filename(s.title.lower()) if s.title.strip() else _safe_filename(s.id)
-                stem = base
-                if stem in used_names:
-                    suffix = 2
-                    candidate = f"{base}-companion" if base in scope_stems else f"{base}-{suffix}"
-                    while candidate in used_names:
-                        suffix += 1
-                        candidate = f"{base}-{suffix}"
-                    stem = candidate
-                used_names.add(stem)
+        if "md_target" in self.formats:
+            for s, stem in self._plan_companion_summaries(summaries, scopes_by_id):
                 written.append(
                     _write_text(
                         self.output_dir / "target" / f"{stem}.md",
@@ -221,6 +281,14 @@ class ExportProjector:
             written.extend(self.export_glossary(conn))
         if memory:
             written.extend(self.export_memory(conn))
+            if self.ctx.config.export.inline_target_summary_kinds or (
+                self.ctx.config.export.target_summary_links
+                and self.ctx.config.export.target_summary_kinds
+            ):
+                already = set(scope_ids or [])
+                for sc in list_scopes(conn):
+                    if sc.id not in already:
+                        written.extend(self.export_scope(conn, sc.id))
         if project_meta:
             written.extend(self.export_project_meta(conn))
         return written

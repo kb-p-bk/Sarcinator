@@ -316,6 +316,8 @@ class WorkbenchGateway:
                     "include_flag_notes_in_bilingual": self.ctx.config.export.include_flag_notes_in_bilingual,
                     "target_unit_label_attr": self.ctx.config.export.target_unit_label_attr,
                     "target_summary_kinds": list(self.ctx.config.export.target_summary_kinds),
+                    "inline_target_summary_kinds": list(self.ctx.config.export.inline_target_summary_kinds),
+                    "target_summary_links": self.ctx.config.export.target_summary_links,
                 },
             },
             "role": {

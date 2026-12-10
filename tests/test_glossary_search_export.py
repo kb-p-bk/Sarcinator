@@ -473,3 +473,80 @@ def test_export_sqlite_companion_target_summaries(tmp_path: Path) -> None:
     assert ProjectContext.open(tmp_path).config.export.target_summary_kinds == ["frontmatter"]
 
 
+def test_export_target_summary_links_and_inline_order(tmp_path: Path) -> None:
+    from sarcinator.config import ProjectContext
+    from sarcinator.gateway import WorkbenchGateway
+
+    ctx = init_project(
+        tmp_path,
+        source_lang="la",
+        target_lang="en",
+        target_unit_label_attr="section",
+        target_summary_kinds=["introduction", "translator_approach"],
+        target_summary_links=True,
+    )
+    gw = WorkbenchGateway(ctx, role="admin")
+    gw.unit_import(
+        {
+            "scope": {"slug": "brutus", "title": "Cicero: Brutus"},
+            "units": [
+                {
+                    "source_text": "[1] Cum e Cilicia.",
+                    "target_text": "When from Cilicia...",
+                    "attributes": {"section": "1"},
+                }
+            ],
+        }
+    )
+    intro_sum = gw.summary_put(
+        kind="introduction",
+        scope="brutus",
+        title="Introduction to Brutus",
+        content="Composed in 46 BCE.",
+    )
+    gw.summary_put(
+        kind="translator_approach",
+        scope="brutus",
+        title="Translator Approach",
+        content="# Translator Approach\n\nPreserve Roman legal terms.",
+    )
+
+    # With target_summary_links=True, brutus.md includes nav links without duplicating full text
+    linked_md = (tmp_path / "exports" / "target" / "brutus.md").read_text(encoding="utf-8")
+    assert "- [Introduction to Brutus](./introduction.md)" in linked_md
+    assert "- [Translator Approach](./translator_approach.md)" in linked_md
+    assert "Preserve Roman legal terms." not in linked_md
+
+    # Switching inline_target_summary_kinds via sarcinator.toml embeds summaries in configured order
+    # and deduplicates links for already-inlined entries on the very next summary_put
+    toml_path = tmp_path / "sarcinator.toml"
+    toml_text = toml_path.read_text(encoding="utf-8").replace(
+        "inline_target_summary_kinds = []",
+        'inline_target_summary_kinds = ["translator_approach", "introduction"]',
+    )
+    toml_path.write_text(toml_text, encoding="utf-8")
+
+    gw.summary_put(
+        summary_id=intro_sum["id"],
+        kind="introduction",
+        scope="brutus",
+        title="Introduction to Brutus",
+        content="Updated 46 BCE intro.",
+    )
+
+    inlined_md = (tmp_path / "exports" / "target" / "brutus.md").read_text(encoding="utf-8")
+    assert inlined_md == (
+        "# Cicero: Brutus\n\n"
+        "## Translator Approach\n\nPreserve Roman legal terms.\n\n"
+        "## Introduction to Brutus\n\nUpdated 46 BCE intro.\n\n"
+        "---\n\n"
+        "### [1]\n\n"
+        "When from Cilicia...\n"
+    )
+    assert "- [Introduction to Brutus]" not in inlined_md
+    assert ProjectContext.open(tmp_path).config.export.inline_target_summary_kinds == [
+        "translator_approach",
+        "introduction",
+    ]
+
+

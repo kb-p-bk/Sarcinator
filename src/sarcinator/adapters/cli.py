@@ -129,6 +129,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--include-flag-notes-in-bilingual", action="store_true", help="Render non-empty unit flag notes in bilingual Markdown exports")
     p_init.add_argument("--target-label-attr", default="", help="Optional unit attribute name rendered as heading in target exports")
     p_init.add_argument("--target-summary-kind", action="append", help="Summary kind exported as a companion Markdown file in exports/target/ (repeatable)")
+    p_init.add_argument("--inline-target-summary-kind", action="append", help="Summary kind embedded at the top of exports/target/<scope>.md (repeatable)")
+    p_init.add_argument("--target-summary-links", action="store_true", help="Prepend navigation links to companion summary files in exports/target/<scope>.md")
     p_init.add_argument("--flag", action="append", help="Custom flag spec 'name[:description]'")
     p_init.add_argument("--attr", action="append", help="Custom attr spec 'name[:type[:default]]'")
     p_init.add_argument("--overwrite", action="store_true")
@@ -489,6 +491,8 @@ def _dispatch(args: argparse.Namespace) -> Any:
             include_flag_notes_in_bilingual=args.include_flag_notes_in_bilingual,
             target_unit_label_attr=args.target_label_attr,
             target_summary_kinds=args.target_summary_kind,
+            inline_target_summary_kinds=args.inline_target_summary_kind,
+            target_summary_links=args.target_summary_links,
             overwrite=args.overwrite,
         )
         return {
