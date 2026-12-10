@@ -13,7 +13,13 @@ from sarcinator.db import transaction
 from sarcinator.db.tables import glossary_terms
 from sarcinator.errors import NotFoundError, PermissionDeniedError, ValidationError
 from sarcinator.models import Entity, GlossaryTerm
-from sarcinator.services._shared import resolve_scope_id, utc_now
+from sarcinator.services._shared import (
+    TERM_BATCH_ALLOWED_KEYS,
+    TERM_BATCH_KEY_HINTS,
+    resolve_scope_id,
+    utc_now,
+    validate_batch_item_keys,
+)
 from sarcinator.services.memory import list_entities
 from sarcinator.services.units import get_unit_window
 
@@ -180,14 +186,17 @@ def put_terms_batch(
     touched_ids: list[str] = []
     with transaction(conn):
         for idx, item in enumerate(terms):
-            if not isinstance(item, dict):
-                raise ValidationError(f"Batch term item {idx} must be an object")
-            source_term = item.get("source_term")
-            if source_term is None:
-                raise ValidationError(f"Batch term item {idx} requires 'source_term'")
+            validate_batch_item_keys(
+                item,
+                idx,
+                allowed_keys=TERM_BATCH_ALLOWED_KEYS,
+                required_keys=("source_term",),
+                key_hints=TERM_BATCH_KEY_HINTS,
+                label="Batch term item",
+            )
             tid = _put_term_tx(
                 conn,
-                source_term=str(source_term),
+                source_term=str(item["source_term"]),
                 target_term=str(item.get("target_term") or ""),
                 aliases=item.get("aliases"),
                 category=str(item.get("category") or "general"),

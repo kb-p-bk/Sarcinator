@@ -60,7 +60,14 @@ from sarcinator.services import (
     set_unit_flags,
     upsert_scope,
 )
-from sarcinator.services._shared import normalize_unit_flags
+from sarcinator.services._shared import (
+    TERM_BATCH_ALLOWED_KEYS,
+    TERM_BATCH_KEY_HINTS,
+    UNIT_BATCH_ALLOWED_KEYS,
+    UNIT_BATCH_KEY_HINTS,
+    normalize_unit_flags,
+    validate_batch_item_keys,
+)
 from sarcinator.services.units import TERMINAL_PROGRESS_FLAGS, _UNSET
 
 
@@ -587,8 +594,14 @@ class WorkbenchGateway:
     ) -> dict[str, Any]:
         self.policy.require_tool("unit.put_batch")
         for idx, item in enumerate(updates):
-            if not isinstance(item, dict):
-                raise ValueError(f"Batch update item {idx} must be a dict")
+            validate_batch_item_keys(
+                item,
+                idx,
+                allowed_keys=UNIT_BATCH_ALLOWED_KEYS,
+                required_keys=("unit_id",),
+                key_hints=UNIT_BATCH_KEY_HINTS,
+                label="Batch update item",
+            )
             self._check_flag_permissions(
                 set_flags=item.get("set_flags"),
                 clear_flags=item.get("clear_flags"),
@@ -597,7 +610,7 @@ class WorkbenchGateway:
                 raise PermissionDeniedError(
                     f"Role {self.policy.role!r} cannot set unit status to {item.get('status')!r}"
                 )
-            if "attributes" in item:
+            if item.get("attributes") is not None:
                 self.policy.require_permission("units:attr")
 
         with self._conn() as conn:
@@ -1023,8 +1036,14 @@ class WorkbenchGateway:
     ) -> dict[str, Any]:
         self.policy.require_tool("term.put_batch")
         for idx, item in enumerate(terms):
-            if not isinstance(item, dict):
-                raise ValueError(f"Batch term item {idx} must be a dict")
+            validate_batch_item_keys(
+                item,
+                idx,
+                allowed_keys=TERM_BATCH_ALLOWED_KEYS,
+                required_keys=("source_term",),
+                key_hints=TERM_BATCH_KEY_HINTS,
+                label="Batch term item",
+            )
             if item.get("locked") and not self.policy.can_lock_glossary():
                 raise PermissionDeniedError(
                     f"Role {self.policy.role!r} lacks 'glossary:lock' permission"
@@ -1094,8 +1113,14 @@ class WorkbenchGateway:
     ) -> dict[str, Any]:
         self.policy.require_tool("term.put_batch")
         for idx, item in enumerate(terms):
-            if not isinstance(item, dict):
-                raise ValueError(f"Batch term item {idx} must be a dict")
+            validate_batch_item_keys(
+                item,
+                idx,
+                allowed_keys=TERM_BATCH_ALLOWED_KEYS,
+                required_keys=("source_term",),
+                key_hints=TERM_BATCH_KEY_HINTS,
+                label="Batch term item",
+            )
             if item.get("locked") and not self.policy.can_lock_glossary():
                 raise PermissionDeniedError(
                     f"Role {self.policy.role!r} lacks 'glossary:lock' permission"

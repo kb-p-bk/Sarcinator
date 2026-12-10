@@ -4,13 +4,43 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Annotated, Any, NotRequired, TypedDict
 
 from mcp.server.mcpserver.tools import Tool as MCPToolDef
-from pydantic import Field
+from pydantic import ConfigDict, Field, with_config
 
 from sarcinator.gateway import WorkbenchGateway
 from sarcinator.services.units import _UNSET
+
+
+@with_config(ConfigDict(extra="forbid"))
+class UnitBatchUpdateItem(TypedDict):
+    """Typed payload item for `unit_put_batch`."""
+
+    unit_id: str
+    target_text: NotRequired[str | None]
+    notes: NotRequired[str | None]
+    status: NotRequired[str | None]
+    set_flags: NotRequired[list[str] | dict[str, Any] | None]
+    clear_flags: NotRequired[list[str] | None]
+    attributes: NotRequired[dict[str, Any] | None]
+    merge_attributes: NotRequired[bool]
+    reason: NotRequired[str | None]
+
+
+@with_config(ConfigDict(extra="forbid"))
+class TermBatchPutItem(TypedDict):
+    """Typed payload item for `term_put_batch`."""
+
+    source_term: str
+    target_term: NotRequired[str | None]
+    aliases: NotRequired[list[str] | None]
+    category: NotRequired[str | None]
+    usage_notes: NotRequired[str | None]
+    case_sensitive: NotRequired[bool]
+    locked: NotRequired[bool]
+    scope: NotRequired[str | None]
+    term_id: NotRequired[str | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,10 +234,10 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         )
 
     def unit_put_batch(
-        updates: Annotated[list[dict[str, Any]], Field(min_length=1)],
+        updates: Annotated[list[UnitBatchUpdateItem], Field(min_length=1)],
         compact: bool = True,
     ) -> dict[str, Any]:
-        return gw.unit_put_batch(updates, compact=compact)
+        return gw.unit_put_batch(updates, compact=compact)  # type: ignore[arg-type]
 
     def unit_flag(
         unit_ids: list[str],
@@ -368,10 +398,10 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         )
 
     def term_put_batch(
-        terms: Annotated[list[dict[str, Any]], Field(min_length=1)],
+        terms: Annotated[list[TermBatchPutItem], Field(min_length=1)],
         compact: bool = True,
     ) -> dict[str, Any]:
-        return gw.term_put_batch(terms, compact=compact)
+        return gw.term_put_batch(terms, compact=compact)  # type: ignore[arg-type]
 
     def term_get(term_id_or_source: str, scope: str | None = None) -> dict[str, Any]:
         return gw.term_get(term_id_or_source, scope=scope)

@@ -14,6 +14,8 @@ from sarcinator.db.tables import scopes, unit_flags, unit_revisions, units
 from sarcinator.errors import NotFoundError, PermissionDeniedError, ValidationError
 from sarcinator.models import Unit, UnitFlag, UnitRevision, UnitWindow
 from sarcinator.services._shared import (
+    UNIT_BATCH_ALLOWED_KEYS,
+    UNIT_BATCH_KEY_HINTS,
     append_revision,
     json_extract_clauses,
     load_flag_map,
@@ -21,6 +23,7 @@ from sarcinator.services._shared import (
     resolve_scope_id,
     utc_now,
     validate_and_ensure_flag,
+    validate_batch_item_keys,
 )
 
 _UNSET: Any = object()
@@ -625,20 +628,24 @@ def put_units_batch(
     touched_ids: list[str] = []
     with transaction(conn):
         for idx, item in enumerate(updates):
-            if not isinstance(item, dict):
-                raise ValidationError(f"Batch update item {idx} must be an object")
-            uid = str(item.get("unit_id") or "").strip()
-            if not uid:
-                raise ValidationError(f"Batch update item {idx} requires non-empty 'unit_id'")
+            validate_batch_item_keys(
+                item,
+                idx,
+                allowed_keys=UNIT_BATCH_ALLOWED_KEYS,
+                required_keys=("unit_id",),
+                key_hints=UNIT_BATCH_KEY_HINTS,
+                label="Batch update item",
+            )
+            uid = str(item["unit_id"]).strip()
             _put_unit_tx(
                 conn,
                 uid,
-                target_text=item["target_text"] if "target_text" in item else _UNSET,
-                notes=item["notes"] if "notes" in item else _UNSET,
-                status=item["status"] if "status" in item else _UNSET,
+                target_text=item["target_text"] if item.get("target_text") is not None else _UNSET,
+                notes=item["notes"] if item.get("notes") is not None else _UNSET,
+                status=item["status"] if item.get("status") is not None else _UNSET,
                 set_flags=item.get("set_flags"),
                 clear_flags=item.get("clear_flags"),
-                attributes=item["attributes"] if "attributes" in item else _UNSET,
+                attributes=item["attributes"] if item.get("attributes") is not None else _UNSET,
                 merge_attributes=bool(item.get("merge_attributes", True)),
                 auto_define_flags=auto_define_flags,
                 reason=str(item.get("reason") or ""),

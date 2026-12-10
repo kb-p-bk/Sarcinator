@@ -286,6 +286,23 @@ def test_mcp_server_role_filtered_tools_and_execution(tmp_path: Path) -> None:
         with pytest.raises(ToolError):
             await admin_srv.call_tool("term_put_batch", {"terms": []})
 
+        # Unknown batch item keys (e.g. 'flags' instead of 'set_flags') are rejected by MCP schema/tool
+        tool_defs = {t.name: t for t in await admin_srv.list_tools()}
+        unit_batch_item_schema = next(iter(tool_defs["unit_put_batch"].input_schema["$defs"].values()))
+        assert unit_batch_item_schema["additionalProperties"] is False
+        assert "set_flags" in unit_batch_item_schema["properties"]
+
+        with pytest.raises(ToolError):
+            await admin_srv.call_tool(
+                "unit_put_batch",
+                {"updates": [{"unit_id": "ch01.u0001", "flags": ["translated"]}]},
+            )
+        with pytest.raises(ToolError):
+            await admin_srv.call_tool(
+                "term_put_batch",
+                {"terms": [{"source_term": "勇者", "notes": "Wrong key"}]},
+            )
+
         # Translator MCP server hides term_lock & unit_revert, and blocks writing to locked unit
         ed_srv = create_mcp_server(ctx, role="editor")
         await ed_srv.call_tool(

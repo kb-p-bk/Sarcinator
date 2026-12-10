@@ -167,3 +167,78 @@ def json_extract_clauses(
         else:
             clauses.append(func.json_extract(column, path_expr) == val)
     return clauses
+
+
+UNIT_BATCH_ALLOWED_KEYS: frozenset[str] = frozenset(
+    {
+        "unit_id",
+        "target_text",
+        "notes",
+        "status",
+        "set_flags",
+        "clear_flags",
+        "attributes",
+        "merge_attributes",
+        "reason",
+    }
+)
+UNIT_BATCH_KEY_HINTS: dict[str, str] = {
+    "id": "unit_id",
+    "target": "target_text",
+    "note": "notes",
+    "flags": "set_flags",
+    "flag": "set_flags",
+    "clear_flag": "clear_flags",
+    "attrs": "attributes",
+}
+
+TERM_BATCH_ALLOWED_KEYS: frozenset[str] = frozenset(
+    {
+        "source_term",
+        "target_term",
+        "aliases",
+        "category",
+        "usage_notes",
+        "case_sensitive",
+        "locked",
+        "scope",
+        "term_id",
+    }
+)
+TERM_BATCH_KEY_HINTS: dict[str, str] = {
+    "id": "term_id",
+    "source": "source_term",
+    "term": "source_term",
+    "target": "target_term",
+    "notes": "usage_notes",
+    "note": "usage_notes",
+}
+
+
+def validate_batch_item_keys(
+    item: Any,
+    idx: int,
+    *,
+    allowed_keys: frozenset[str],
+    required_keys: tuple[str, ...] = (),
+    key_hints: dict[str, str] | None = None,
+    label: str = "Batch item",
+) -> None:
+    """Validate that a batch entry is a dict with required keys and no unknown keys."""
+    if not isinstance(item, dict):
+        raise ValidationError(f"{label} {idx} must be an object")
+    unknown = sorted(set(item.keys()) - allowed_keys)
+    if unknown:
+        hints = key_hints or {}
+        parts = [
+            f"{k!r} (did you mean {hints[k]!r}?)" if k in hints else repr(k)
+            for k in unknown
+        ]
+        raise ValidationError(
+            f"Unknown key(s) in {label} {idx}: {', '.join(parts)}; "
+            f"allowed keys: {sorted(allowed_keys)}"
+        )
+    for req in required_keys:
+        val = item.get(req)
+        if val is None or not str(val).strip():
+            raise ValidationError(f"{label} {idx} requires non-empty {req!r}")

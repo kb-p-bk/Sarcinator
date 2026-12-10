@@ -358,4 +358,20 @@ def test_batch_put_compact_pagination_and_nonterminal_resume(tmp_path: Path, mon
     with pytest.raises(ValidationError):
         tr.term_put_batch([])
 
+    # Unknown item keys (like 'flags' instead of 'set_flags') are rejected loudly with hints
+    with pytest.raises(ValidationError, match="did you mean 'set_flags'"):
+        tr.unit_put_batch(
+            [
+                {"unit_id": "brutus.u0004", "target_text": "Never written", "flags": ["translated"]},
+            ]
+        )
+    assert admin.unit_get("brutus.u0004")["target_text"] == ""
+
+    with pytest.raises(ValidationError, match="did you mean 'usage_notes'"):
+        tr.term_put_batch([{"source_term": "senatus", "notes": "Roman Senate"}])
+
+    # Explicit None for optional fields in unit_put_batch preserves existing text instead of writing 'None'
+    tr.unit_put_batch([{"unit_id": "brutus.u0001", "notes": None, "status": None}])
+    assert admin.unit_get("brutus.u0001")["notes"] == "Checked"
+
 
