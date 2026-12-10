@@ -42,6 +42,7 @@ def dump_config_toml(config: ProjectConfig) -> str:
         f"include_flag_notes_in_target = {'true' if config.export.include_flag_notes_in_target else 'false'}",
         f"include_flag_notes_in_bilingual = {'true' if config.export.include_flag_notes_in_bilingual else 'false'}",
         f"target_unit_label_attr = {_toml_str(config.export.target_unit_label_attr)}",
+        f"target_summary_kinds = {_toml_list(config.export.target_summary_kinds)}",
         "",
         "[roles]",
     ]
@@ -92,6 +93,13 @@ def load_config(project_root: Path | str) -> ProjectConfig:
 
     proj = raw.get("project", {})
     exp_raw = raw.get("export", {})
+    raw_summary_kinds = exp_raw.get("target_summary_kinds", [])
+    if isinstance(raw_summary_kinds, str):
+        summary_kinds = [raw_summary_kinds.strip()] if raw_summary_kinds.strip() else []
+    elif isinstance(raw_summary_kinds, list):
+        summary_kinds = [str(k).strip() for k in raw_summary_kinds if str(k).strip()]
+    else:
+        summary_kinds = []
     export_cfg = ExportConfig(
         mode=str(exp_raw.get("mode", "on_write")),
         formats=list(exp_raw.get("formats", ["md_target", "md_bilingual", "json"])),
@@ -100,6 +108,7 @@ def load_config(project_root: Path | str) -> ProjectConfig:
         include_flag_notes_in_target=bool(exp_raw.get("include_flag_notes_in_target", False)),
         include_flag_notes_in_bilingual=bool(exp_raw.get("include_flag_notes_in_bilingual", False)),
         target_unit_label_attr=str(exp_raw.get("target_unit_label_attr", "")),
+        target_summary_kinds=summary_kinds,
     )
 
     roles_raw = raw.get("roles", {})

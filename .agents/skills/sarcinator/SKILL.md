@@ -55,4 +55,4 @@ See [cli_and_tools.md](./references/cli_and_tools.md) for the complete tool and 
 
 - Check project status, counts by status/flag, active `[export]` settings (`project.export`), and role permissions with `project_info` (CLI: `sarcinator --json info`).
 - Confirm materialized outputs in `exports/` (`target/`, `bilingual/`, `glossary.md`, `summaries.md`, `json/`), or trigger a full sync with `export_run(all_items=True)`.
-- Optional `[export]` flags in `sarcinator.toml` (`include_notes_in_target`, `include_flag_notes_in_target`, `include_flag_notes_in_bilingual`, `target_unit_label_attr`) hot-reload automatically whenever `sarcinator.toml` changes on disk.
+- Optional `[export]` flags in `sarcinator.toml` (`include_notes_in_target`, `include_flag_notes_in_target`, `include_flag_notes_in_bilingual`, `target_unit_label_attr`, `target_summary_kinds`) hot-reload automatically whenever `sarcinator.toml` changes on disk; set `target_summary_kinds = ["introduction", "translator_approach"]` to export SQLite `summary_put` documents as standalone companion `.md` files next to `exports/target/<scope>.md`.

@@ -20,6 +20,7 @@ from sarcinator.export.markdown import (
     render_memory_md,
     render_scope_bilingual_md,
     render_scope_target_md,
+    render_summary_companion_md,
 )
 from sarcinator.models import Scope
 from sarcinator.services.glossary import list_terms
@@ -142,6 +143,36 @@ class ExportProjector:
                     to_json_text(serialize_memory(summaries, entities, states_by_entity)),
                 )
             )
+        target_kinds = {k.strip() for k in self.ctx.config.export.target_summary_kinds if k.strip()}
+        if target_kinds and "md_target" in self.formats:
+            selected = [s for s in summaries if s.kind in target_kinds]
+            kind_counts: dict[str, int] = {}
+            for s in selected:
+                kind_counts[s.kind] = kind_counts.get(s.kind, 0) + 1
+            scope_stems = {_safe_filename(sc.slug) for sc in scopes_by_id.values()}
+            used_names = set(scope_stems)
+            for s in selected:
+                if not s.id.startswith("sum_"):
+                    base = _safe_filename(s.id)
+                elif kind_counts.get(s.kind, 0) == 1:
+                    base = _safe_filename(s.kind)
+                else:
+                    base = _safe_filename(s.title.lower()) if s.title.strip() else _safe_filename(s.id)
+                stem = base
+                if stem in used_names:
+                    suffix = 2
+                    candidate = f"{base}-companion" if base in scope_stems else f"{base}-{suffix}"
+                    while candidate in used_names:
+                        suffix += 1
+                        candidate = f"{base}-{suffix}"
+                    stem = candidate
+                used_names.add(stem)
+                written.append(
+                    _write_text(
+                        self.output_dir / "target" / f"{stem}.md",
+                        render_summary_companion_md(s),
+                    )
+                )
         return written
 
     def export_project_meta(self, conn: Connection) -> list[Path]:

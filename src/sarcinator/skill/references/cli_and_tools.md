@@ -50,6 +50,7 @@ For inflected languages (Latin, Greek, etc.), `term_put(..., aliases=[...])` sup
 - `include_notes_in_target = true|false` (renders `unit.notes` as `> ` blockquotes in `exports/target/<scope>.md`)
 - `include_flag_notes_in_target = true|false` and `include_flag_notes_in_bilingual = true|false` (surface non-empty flag notes such as `source_typo` / `textual_crux` without duplicating into `unit.notes`; `sarcinator.toml` edits hot-reload automatically on export or `project_info`)
 - `target_unit_label_attr = "<attr>"` (renders section/unit headings in target exports)
+- `target_summary_kinds = ["introduction", "translator_approach"]` (exports matching SQLite `summary_put` entries as companion Markdown files next to `exports/target/<scope>.md` without altering the translated scope file or unit counts)
 
 ## Canonical JSON Import Shape
 

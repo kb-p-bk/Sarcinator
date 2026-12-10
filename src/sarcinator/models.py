@@ -98,6 +98,7 @@ class ExportConfig:
     include_flag_notes_in_target: bool = False
     include_flag_notes_in_bilingual: bool = False
     target_unit_label_attr: str = ""
+    target_summary_kinds: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)

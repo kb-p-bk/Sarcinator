@@ -391,3 +391,85 @@ def test_export_hot_reloads_sarcinator_toml_flag_notes_in_live_gateway(tmp_path:
     assert info["project"]["export"]["include_flag_notes_in_bilingual"] is True
 
 
+def test_export_sqlite_companion_target_summaries(tmp_path: Path) -> None:
+    from sarcinator.config import ProjectContext
+    from sarcinator.gateway import WorkbenchGateway
+
+    ctx = init_project(
+        tmp_path,
+        source_lang="la",
+        target_lang="en",
+        target_unit_label_attr="section",
+        target_summary_kinds=["introduction", "translator_approach"],
+    )
+    gw = WorkbenchGateway(ctx, role="admin")
+    gw.unit_import(
+        {
+            "scope": {"slug": "brutus", "title": "Cicero: Brutus"},
+            "units": [
+                {
+                    "source_text": "[1] Cum e Cilicia.",
+                    "target_text": "When from Cilicia...",
+                    "attributes": {"section": "1"},
+                }
+            ],
+        }
+    )
+
+    # Store non-translation companion docs in SQLite via summary_put (auto-exported on write)
+    gw.summary_put(
+        kind="introduction",
+        scope="brutus",
+        title="Introduction to Brutus",
+        content="Composed in 46 BCE.",
+    )
+    gw.summary_put(
+        kind="translator_approach",
+        scope="brutus",
+        title="Translator Approach",
+        content="# Translator Approach\n\nPreserve Roman legal terms.",
+    )
+    # Regular recap/lookahead summaries stay in summaries.md only, not in exports/target/
+    gw.summary_put(kind="recap", scope="brutus", title="Section 1", content="Opening.")
+
+    brutus_md = (tmp_path / "exports" / "target" / "brutus.md").read_text(encoding="utf-8")
+    assert brutus_md == "# Cicero: Brutus\n\n### [1]\n\nWhen from Cilicia...\n"
+
+    intro_md = (tmp_path / "exports" / "target" / "introduction.md").read_text(encoding="utf-8")
+    assert intro_md == "# Introduction to Brutus\n\nComposed in 46 BCE.\n"
+
+    approach_md = (tmp_path / "exports" / "target" / "translator_approach.md").read_text(
+        encoding="utf-8"
+    )
+    assert approach_md == "# Translator Approach\n\nPreserve Roman legal terms.\n"
+    assert not (tmp_path / "exports" / "target" / "recap.md").exists()
+
+    # Bilingual and JSON exports stay 1:1 with translation units
+    assert "Composed in 46 BCE." not in (
+        tmp_path / "exports" / "bilingual" / "brutus.md"
+    ).read_text(encoding="utf-8")
+    scope_json = json.loads(
+        (tmp_path / "exports" / "json" / "scopes" / "brutus.json").read_text(encoding="utf-8")
+    )
+    assert len(scope_json["units"]) == 1
+
+    # Also supports multiple entries under one kind with explicit summary_id filenames and TOML hot-reload
+    toml_path = tmp_path / "sarcinator.toml"
+    toml_text = toml_path.read_text(encoding="utf-8").replace(
+        'target_summary_kinds = ["introduction", "translator_approach"]',
+        'target_summary_kinds = "frontmatter"',
+    )
+    toml_path.write_text(toml_text, encoding="utf-8")
+
+    gw.summary_put(
+        summary_id="preface",
+        kind="frontmatter",
+        title="Preface",
+        content="Companion preface.",
+    )
+    preface_md = (tmp_path / "exports" / "target" / "preface.md").read_text(encoding="utf-8")
+    assert preface_md == "# Preface\n\nCompanion preface.\n"
+    assert gw.project_info()["project"]["export"]["target_summary_kinds"] == ["frontmatter"]
+    assert ProjectContext.open(tmp_path).config.export.target_summary_kinds == ["frontmatter"]
+
+

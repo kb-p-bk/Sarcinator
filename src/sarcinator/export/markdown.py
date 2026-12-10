@@ -191,3 +191,12 @@ def render_memory_md(
             lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
+
+
+def render_summary_companion_md(summary: Summary) -> str:
+    """Render a SQLite summary entry as a standalone companion Markdown file."""
+    body = summary.content.strip()
+    if body.lstrip().startswith("# "):
+        return body + "\n"
+    heading = summary.title.strip() or summary.kind.replace("_", " ").title()
+    return f"# {heading}\n\n{body}\n"
