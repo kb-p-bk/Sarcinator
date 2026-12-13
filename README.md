@@ -49,6 +49,8 @@ sarcinator init ./my_novel --source-lang ja --target-lang en \
   --attr "speaker:string:narrator"
 # For scholarly/annotated target exports with unit labels & notes:
 # sarcinator init ./brutus --source-lang la --target-lang en --include-notes-in-target --target-label-attr section
+# For long prose scopes with anchored section headings, scene breaks, and a collapsible Table of Contents:
+# sarcinator init ./goriot --source-lang fr --target-lang en --target-section-heading-kind recap --target-section-breaks --target-toc --target-toc-collapsible
 
 # 2a. Import structured JSON/JSONL from your own parser
 sarcinator --project ./my_novel import --file ./chapters.jsonl --on-conflict update
@@ -87,6 +89,29 @@ sarcinator init ./story_bible --source-lang ja --target-lang en
 sarcinator --project ./story_bible summary put --kind lookahead --title "Arc 1" --content "Key plot notes..."
 sarcinator --project ./story_bible term put "銀の指輪" --target "Silver Ring"
 sarcinator --project ./story_bible --json term scan --text "エルナは銀の指輪を見た。"
+```
+
+### Target Export Formatting (`sarcinator.toml` `[export]`)
+
+Edits to `[export]` in `sarcinator.toml` hot-reload automatically on every export or `project_info` call while keeping `exports/bilingual/<scope>.md` and JSON snapshots strictly 1:1 with SQLite units:
+
+```toml
+[export]
+mode = "on_write"
+include_notes_in_target = false
+include_flag_notes_in_target = false
+include_flag_notes_in_bilingual = false
+target_unit_label_attr = ""                 # Optional per-unit heading, e.g. "section" -> ### [1]
+target_summary_kinds = ["introduction"]     # Companion files in exports/target/<id|kind|title>.md
+target_summary_links = true                 # Link companion files below # <Scope Title>
+inline_target_summary_kinds = []            # Embed matching summaries at the top before ---
+target_section_heading_kinds = ["recap"]    # Inject ##/### headings above summary.start_unit_id
+target_section_breaks = true                # Emit --- dividers between anchored/attributed sections
+target_heading_attr = ""                    # Emit ## <attr> whenever a unit attribute changes
+target_break_flag = ""                      # Emit --- above units carrying this truthy flag
+target_toc = true                           # Prepend nested GFM/VS Code anchor TOC under title/links
+target_toc_collapsible = true               # Wrap TOC in <details><summary>...</summary></details>
+target_toc_title = "Contents"
 ```
 
 ## MCP Server Setup
@@ -201,7 +226,7 @@ sarcinator --project ./my_novel --role editor mcp --transport streamable-http --
 
 ### Agent Skill (`SKILL.md`)
 
-A workspace skill is included at `.agents/skills/sarcinator/SKILL.md` (with detailed CLI/tool examples in `.agents/skills/sarcinator/references/cli_and_tools.md`) to guide agents on composing `session_resume`, `unit_window`, `term_scan`, `summary_put` (`handoff` / `lookahead` / `recap` / `style`), and revisit flags across both MCP and CLI modes.
+A workspace skill is included at `.agents/skills/sarcinator/SKILL.md` (with detailed CLI/tool examples in `.agents/skills/sarcinator/references/cli_and_tools.md`, and also exposed directly by the MCP server as `sarcinator://skill` and `sarcinator://skill/cli_and_tools` resources) to guide agents on composing `session_resume`, `unit_window`, `term_scan`, `summary_put` (`handoff` / `lookahead` / `recap` / `style`), and revisit flags across both MCP and CLI modes.
 
 ## Optional API-Key Runner & Semantic Search
 
