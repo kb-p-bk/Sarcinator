@@ -61,8 +61,48 @@ class RegisteredTool:
 def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
     """Build all tools permitted by `gw.policy` with JSON Schemas."""
 
-    def project_info() -> dict[str, Any]:
-        return gw.project_info()
+    def project_info(project_root: str | None = None) -> dict[str, Any]:
+        return gw.project_info(project_root=project_root)
+
+    def project_open(path: str = ".") -> dict[str, Any]:
+        return gw.project_open(path)
+
+    def project_init(
+        path: str,
+        source_lang: str,
+        target_lang: str,
+        project_name: str = "",
+        export_mode: str = "on_write",
+        include_notes_in_target: bool = False,
+        include_flag_notes_in_target: bool = False,
+        include_flag_notes_in_bilingual: bool = False,
+        target_unit_label_attr: str = "",
+        target_summary_kinds: list[str] | None = None,
+        inline_target_summary_kinds: list[str] | None = None,
+        target_summary_links: bool = False,
+        flags: list[str | dict[str, Any]] | None = None,
+        attributes: list[str | dict[str, Any]] | None = None,
+        overwrite: bool = False,
+        activate: bool = True,
+    ) -> dict[str, Any]:
+        return gw.project_init(
+            path,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            project_name=project_name,
+            export_mode=export_mode,
+            include_notes_in_target=include_notes_in_target,
+            include_flag_notes_in_target=include_flag_notes_in_target,
+            include_flag_notes_in_bilingual=include_flag_notes_in_bilingual,
+            target_unit_label_attr=target_unit_label_attr,
+            target_summary_kinds=target_summary_kinds,
+            inline_target_summary_kinds=inline_target_summary_kinds,
+            target_summary_links=target_summary_links,
+            flags=flags,  # type: ignore[arg-type]
+            attributes=attributes,  # type: ignore[arg-type]
+            overwrite=overwrite,
+            activate=activate,
+        )
 
     def flag_define(
         name: str,
@@ -132,12 +172,51 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         on_conflict: str = "error",
         overwrite_target: bool = False,
         auto_define_flags: bool = True,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         return gw.unit_import(
             payload=bundle,
             on_conflict=on_conflict,
             overwrite_target=overwrite_target,
             auto_define_flags=auto_define_flags,
+            project_root=project_root,
+        )
+
+    def ingest_text(
+        file_path: str,
+        scope: str,
+        title: str = "",
+        file_format: str = "auto",
+        mode: str = "paragraph",
+        min_chars: int | None = None,
+        max_chars: int | None = None,
+        split_headings: bool = False,
+        heading_level: int = 1,
+        chapter_pattern: str | None = None,
+        unit_pattern: str | None = None,
+        default_flags: list[str] | dict[str, Any] | None = None,
+        default_attributes: dict[str, Any] | None = None,
+        on_conflict: str = "error",
+        overwrite_target: bool = False,
+        project_root: str | None = None,
+    ) -> dict[str, Any]:
+        return gw.ingest_text(
+            file_path,
+            scope,
+            title=title,
+            file_format=file_format,
+            mode=mode,
+            min_chars=min_chars,
+            max_chars=max_chars,
+            split_headings=split_headings,
+            heading_level=heading_level,
+            chapter_pattern=chapter_pattern,
+            unit_pattern=unit_pattern,
+            default_flags=default_flags,
+            default_attributes=default_attributes,
+            on_conflict=on_conflict,
+            overwrite_target=overwrite_target,
+            project_root=project_root,
         )
 
     def unit_get(unit_id: str) -> dict[str, Any]:
@@ -219,6 +298,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         merge_attributes: bool = True,
         reason: str = "",
         compact: bool = False,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         return gw.unit_put(
             unit_id,
@@ -231,22 +311,31 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             merge_attributes=merge_attributes,
             reason=reason,
             compact=compact,
+            project_root=project_root,
         )
 
     def unit_put_batch(
         updates: Annotated[list[UnitBatchUpdateItem], Field(min_length=1)],
         compact: bool = True,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
-        return gw.unit_put_batch(updates, compact=compact)  # type: ignore[arg-type]
+        return gw.unit_put_batch(
+            updates, compact=compact, project_root=project_root  # type: ignore[arg-type]
+        )
 
     def unit_flag(
         unit_ids: list[str],
         set_flags: list[str] | dict[str, Any] | None = None,
         clear_flags: list[str] | None = None,
         reason: str = "",
+        project_root: str | None = None,
     ) -> list[dict[str, Any]]:
         return gw.unit_flag(
-            unit_ids, set_flags=set_flags, clear_flags=clear_flags, reason=reason
+            unit_ids,
+            set_flags=set_flags,
+            clear_flags=clear_flags,
+            reason=reason,
+            project_root=project_root,
         )
 
     def unit_attr(
@@ -254,8 +343,11 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         attributes: dict[str, Any],
         merge: bool = True,
         reason: str = "",
+        project_root: str | None = None,
     ) -> dict[str, Any]:
-        return gw.unit_attr(unit_id, attributes, merge=merge, reason=reason)
+        return gw.unit_attr(
+            unit_id, attributes, merge=merge, reason=reason, project_root=project_root
+        )
 
     def unit_history(unit_id: str, limit: int = 50) -> list[dict[str, Any]]:
         return gw.unit_history(unit_id, limit=limit)
@@ -279,6 +371,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         include_flagged: bool = True,
         include_next_window: bool = True,
         compact: bool = False,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         return gw.session_resume(
             scope=scope,
@@ -292,10 +385,16 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             include_flagged=include_flagged,
             include_next_window=include_next_window,
             compact=compact,
+            project_root=project_root,
         )
 
-    def unit_revert(unit_id: str, revision_id: int, mode: str = "undo") -> dict[str, Any]:
-        return gw.unit_revert(unit_id, revision_id, mode=mode)
+    def unit_revert(
+        unit_id: str,
+        revision_id: int,
+        mode: str = "undo",
+        project_root: str | None = None,
+    ) -> dict[str, Any]:
+        return gw.unit_revert(unit_id, revision_id, mode=mode, project_root=project_root)
 
     def summary_put(
         content: str,
@@ -305,6 +404,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         scope: str | None = None,
         start_unit_id: str | None = None,
         end_unit_id: str | None = None,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         return gw.summary_put(
             content=content,
@@ -314,6 +414,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             scope=scope,
             start_unit_id=start_unit_id,
             end_unit_id=end_unit_id,
+            project_root=project_root,
         )
 
     def summary_get(summary_id: str) -> dict[str, Any]:
@@ -324,8 +425,10 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
     ) -> list[dict[str, Any]]:
         return gw.summary_list(scope=scope, kind=kind, limit=limit)
 
-    def summary_delete(summary_id: str) -> dict[str, Any]:
-        return gw.summary_delete(summary_id)
+    def summary_delete(
+        summary_id: str, project_root: str | None = None
+    ) -> dict[str, Any]:
+        return gw.summary_delete(summary_id, project_root=project_root)
 
     def entity_put(
         canonical_name: str,
@@ -336,6 +439,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         traits: dict[str, Any] | None = None,
         first_seen_unit_id: str | None = None,
         entity_id: str | None = None,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         return gw.entity_put(
             canonical_name=canonical_name,
@@ -346,6 +450,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             traits=traits,
             first_seen_unit_id=first_seen_unit_id,
             entity_id=entity_id,
+            project_root=project_root,
         )
 
     def entity_get(entity_id_or_name: str) -> dict[str, Any]:
@@ -361,6 +466,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         scope: str | None = None,
         start_unit_id: str | None = None,
         end_unit_id: str | None = None,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         return gw.entity_state_add(
             entity_id_or_name,
@@ -369,6 +475,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             scope=scope,
             start_unit_id=start_unit_id,
             end_unit_id=end_unit_id,
+            project_root=project_root,
         )
 
     def entity_state_list(entity_id_or_name: str) -> list[dict[str, Any]]:
@@ -384,6 +491,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         locked: bool = False,
         scope: str | None = None,
         term_id: str | None = None,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         return gw.term_put(
             source_term=source_term,
@@ -395,13 +503,17 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             locked=locked,
             scope=scope,
             term_id=term_id,
+            project_root=project_root,
         )
 
     def term_put_batch(
         terms: Annotated[list[TermBatchPutItem], Field(min_length=1)],
         compact: bool = True,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
-        return gw.term_put_batch(terms, compact=compact)  # type: ignore[arg-type]
+        return gw.term_put_batch(
+            terms, compact=compact, project_root=project_root  # type: ignore[arg-type]
+        )
 
     def term_get(term_id_or_source: str, scope: str | None = None) -> dict[str, Any]:
         return gw.term_get(term_id_or_source, scope=scope)
@@ -424,9 +536,14 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         )
 
     def term_lock(
-        term_id_or_source: str, locked: bool = True, scope: str | None = None
+        term_id_or_source: str,
+        locked: bool = True,
+        scope: str | None = None,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
-        return gw.term_lock(term_id_or_source, locked=locked, scope=scope)
+        return gw.term_lock(
+            term_id_or_source, locked=locked, scope=scope, project_root=project_root
+        )
 
     def term_scan(
         text: str | None = None,
@@ -489,20 +606,28 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         glossary: bool = False,
         memory: bool = False,
         all_items: bool = False,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         return gw.export_run(
-            scope=scope, glossary=glossary, memory=memory, all_items=all_items
+            scope=scope,
+            glossary=glossary,
+            memory=memory,
+            all_items=all_items,
+            project_root=project_root,
         )
 
     specs: list[tuple[str, str, str, Callable[..., Any]]] = [
-        ("project.info", "project_info", "Inspect project config, counts, flags, and active role permissions.", project_info),
+        ("project.info", "project_info", "Inspect active project config, root path, counts, flags, and role permissions (pass optional project_root to guard against writing to the wrong workspace).", project_info),
+        ("project.open", "project_open", "Open or switch the active Sarcinator project at runtime to the workspace containing sarcinator.toml / .sarcinator/sarcinator.db.", project_open),
+        ("project.init", "project_init", "Initialize a new Sarcinator translation project at path and bind it as the active workspace.", project_init),
         ("flag.define", "flag_define", "Register or update a unit flag definition.", flag_define),
         ("flag.list", "flag_list", "List all defined unit flags.", flag_list),
         ("attr.define", "attr_define", "Register or update a custom attribute schema.", attr_define),
         ("attr.list", "attr_list", "List all defined custom attributes.", attr_list),
         ("scope.upsert", "scope_upsert", "Create or update a logical scope (chapter/arc/scene).", scope_upsert),
         ("scope.list", "scope_list", "List all logical scopes in order.", scope_list),
-        ("unit.import", "unit_import", "Import canonical scope and unit bundles.", unit_import),
+        ("unit.import", "unit_import", "Import canonical scope and unit bundles (optional project_root safety guard).", unit_import),
+        ("ingest.text", "ingest_text", "Parse a .txt or .md source file into units (supports mode='paragraph'|'line'|'char_budget'|'whole', --unit-pattern regex splitting with named capture groups as attributes, and chapter_pattern) and import it.", ingest_text),
         ("unit.get", "unit_get", "Fetch a single unit by ID.", unit_get),
         ("unit.window", "unit_window", "Fetch a sliding context window around a unit (supports compact=True and fields=[...] projection).", unit_window),
         ("unit.next", "unit_next", "Find the next unit matching status, flag, or attribute filters.", unit_next),

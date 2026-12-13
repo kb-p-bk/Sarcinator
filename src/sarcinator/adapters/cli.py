@@ -10,9 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from sarcinator.config import ProjectContext, init_project
-from sarcinator.errors import SarcinatorError
+from sarcinator.errors import ProjectNotFoundError, SarcinatorError
 from sarcinator.gateway import WorkbenchGateway
-from sarcinator.ingest import md_file_to_bundles, txt_file_to_bundles
 from sarcinator.models import AttrDefinition, FlagDefinition
 from sarcinator.services.units import _UNSET
 
@@ -505,7 +504,13 @@ def _dispatch(args: argparse.Namespace) -> Any:
     if args.command == "mcp":
         from sarcinator.adapters.mcp_server import run_mcp_server
 
-        ctx = ProjectContext.open(args.project)
+        if args.project is not None:
+            ctx: ProjectContext | None = ProjectContext.open(args.project)
+        else:
+            try:
+                ctx = ProjectContext.open()
+            except ProjectNotFoundError:
+                ctx = None
         role = args.role or os.environ.get("SARCINATOR_ROLE", "admin")
         agent = args.agent or os.environ.get("SARCINATOR_AGENT", f"mcp:{role}")
         run_mcp_server(
@@ -634,40 +639,22 @@ def _dispatch(args: argparse.Namespace) -> Any:
         )
 
     if args.command == "ingest-text":
-        fpath = Path(args.file)
-        fmt = args.format
-        if fmt == "auto":
-            fmt = "md" if fpath.suffix.lower() in (".md", ".markdown") else "txt"
-        default_attrs = _parse_kv(args.attr) or None
-        default_flags = _parse_flag_spec(args.flag)
-        if fmt == "md":
-            bundles = md_file_to_bundles(
-                fpath,
-                scope_slug=args.scope,
-                title=args.title,
-                split_headings=args.split_headings,
-                heading_level=args.heading_level,
-                unit_mode=args.mode,
-                min_chars=args.min_chars,
-                max_chars=args.max_chars,
-                unit_pattern=args.unit_pattern,
-                default_flags=default_flags,
-                default_attributes=default_attrs,
-            )
-        else:
-            bundles = txt_file_to_bundles(
-                fpath,
-                scope_slug=args.scope,
-                title=args.title,
-                unit_mode=args.mode,
-                min_chars=args.min_chars,
-                max_chars=args.max_chars,
-                unit_pattern=args.unit_pattern,
-                chapter_pattern=args.chapter_pattern,
-                default_flags=default_flags,
-                default_attributes=default_attrs,
-            )
-        return gw.unit_import(payload=bundles, on_conflict=args.on_conflict)
+        return gw.ingest_text(
+            args.file,
+            args.scope,
+            title=args.title,
+            file_format=args.format,
+            mode=args.mode,
+            min_chars=args.min_chars,
+            max_chars=args.max_chars,
+            split_headings=args.split_headings,
+            heading_level=args.heading_level,
+            chapter_pattern=args.chapter_pattern,
+            unit_pattern=args.unit_pattern,
+            default_flags=_parse_flag_spec(args.flag),
+            default_attributes=_parse_kv(args.attr) or None,
+            on_conflict=args.on_conflict,
+        )
 
     if args.command == "unit":
         if args.subcommand == "get":

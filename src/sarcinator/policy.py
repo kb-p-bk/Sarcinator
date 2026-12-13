@@ -11,6 +11,8 @@ from sarcinator.models import ProjectConfig
 # Maps each canonical tool/operation name to required permission strings (all must match).
 TOOL_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "project.info": (),
+    "project.open": ("units:read_source",),
+    "project.init": ("ingest:run",),
     "flag.define": ("schema:write",),
     "flag.list": (),
     "attr.define": ("schema:write",),
@@ -18,6 +20,7 @@ TOOL_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "scope.upsert": ("ingest:run",),
     "scope.list": ("units:read_source",),
     "unit.import": ("ingest:run",),
+    "ingest.text": ("ingest:run",),
     "unit.get": ("units:read_source",),
     "unit.window": ("units:read_source",),
     "unit.next": ("units:read_source",),
@@ -90,6 +93,16 @@ class RolePolicy:
         else:
             perms = roles_map[clean_role]
         return cls(role=clean_role, permissions=tuple(perms))
+
+    @classmethod
+    def from_default_roles(cls, role: str = "admin") -> RolePolicy:
+        """Resolve a RolePolicy against DEFAULT_ROLES when no project is bound yet."""
+        clean_role = role.strip() or "admin"
+        if clean_role not in DEFAULT_ROLES:
+            raise ValidationError(
+                f"Unknown role {clean_role!r}; defined roles: {sorted(DEFAULT_ROLES.keys())}"
+            )
+        return cls(role=clean_role, permissions=tuple(DEFAULT_ROLES[clean_role]))
 
     def has_permission(self, required: str) -> bool:
         """Return True if this role has the required capability."""

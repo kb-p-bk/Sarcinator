@@ -21,6 +21,8 @@ See [cli_and_tools.md](./references/cli_and_tools.md) for the complete tool and 
 ## Composable Workflows
 
 ### 0. Starting or Resuming a Session
+- **Open / Init Workspace (when MCP started without `--project`):** Sarcinator auto-detects a single workspace containing `sarcinator.toml` from MCP `roots/list` (and re-detects on `roots/list_changed`), or you can inspect/bind explicitly with `project_info()`, `project_open(path=...)`, and `project_init(path=..., source_lang=..., target_lang=...)` (plus `ingest_text(file_path=..., scope=...)` to ingest `.txt`/`.md` sources purely via MCP).
+- **Multi-Project Safety Guard:** Pass optional `project_root="<expected root>"` on write/resume calls (`unit_put`, `unit_put_batch`, `term_put_batch`, `summary_put`, `session_resume`, `export_run`, etc.) whenever working across multiple projects so writes fail safely if a switch didn't occur.
 - **Start:** Call `session_resume(scope=..., compact=True)` first. In a single call it returns progress counts, `handoff` / `style` / `recap` / `lookahead` summaries, recently modified units and revisions (`updated_at DESC`), flagged attention units (index-only `{id, seq, status, flags, attributes}` in `compact=True` mode; by default matching any non-terminal flag outside `translated`/`reviewed`/`locked`), the next untranslated unit with its context window, and matched glossary/entity terms. Use `include_recent=False`, `include_flagged=False`, or `include_next_window=False` when doing dedicated passes.
 - **Checkpoint / End of Session:** Save translator handoff notes separately from story recaps with `summary_put(kind="handoff", title="Session handoff", content="...")` (mentioning where you stopped, draft/reviewed status, and open questions).
 

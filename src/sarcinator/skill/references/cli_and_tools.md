@@ -2,8 +2,8 @@
 
 ## MCP Tools (Underscore Names)
 
-- **Session & Progress:** `session_resume`, `project_info`, `flag_define`, `flag_list`, `attr_define`, `attr_list`
-- **Scopes & Canonical Import:** `scope_upsert`, `scope_list`, `unit_import`
+- **Session & Progress:** `session_resume`, `project_info`, `project_open`, `project_init`, `flag_define`, `flag_list`, `attr_define`, `attr_list`
+- **Scopes & Import:** `scope_upsert`, `scope_list`, `unit_import`, `ingest_text`
 - **Units, Flags & Revisions:** `unit_get`, `unit_window`, `unit_next`, `unit_list`, `unit_put`, `unit_put_batch`, `unit_flag`, `unit_attr`, `unit_history`, `unit_recent_revisions`, `unit_revert`
 - **Summaries & Entities:** `summary_put`, `summary_get`, `summary_list`, `summary_delete`, `entity_put`, `entity_get`, `entity_list`, `entity_state_add`, `entity_state_list`
 - **Glossary & CJK Scanner:** `term_put`, `term_put_batch`, `term_get`, `term_list`, `term_lock`, `term_scan`

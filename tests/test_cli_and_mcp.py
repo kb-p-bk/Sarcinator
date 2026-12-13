@@ -493,3 +493,103 @@ def test_bundled_skill_matches_workspace_skill() -> None:
     assert read_skill_markdown() == ws_skill
     assert read_cli_and_tools_markdown() == ws_ref
 
+
+def test_mcp_unbound_init_open_ingest_root_guard_and_roots_autodetect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+    from mcp.types import ClientCapabilities, RootsCapability
+
+    async def _run() -> None:
+        srv = create_mcp_server(None, role="admin")
+        info0 = json.loads((await srv.call_tool("project_info", {})).content[0].text)
+        assert info0["project"] is None
+
+        with pytest.raises(ToolError, match="ProjectNotFoundError"):
+            await srv.call_tool("unit_list", {})
+
+        book1 = tmp_path / "book1"
+        init_res = await srv.call_tool(
+            "project_init",
+            {
+                "path": str(book1),
+                "source_lang": "la",
+                "target_lang": "en",
+                "target_unit_label_attr": "section",
+            },
+        )
+        assert not init_res.is_error
+        init_data = json.loads(init_res.content[0].text)
+        assert init_data["active"] is True
+
+        (book1 / "raw.txt").write_text("[1] Primo.\n\n[2] Secundo.\n", encoding="utf-8")
+        ing_res = await srv.call_tool(
+            "ingest_text",
+            {
+                "file_path": "raw.txt",
+                "scope": "main",
+                "unit_pattern": r"^\[(?P<section>\d+)\]",
+                "project_root": str(book1.resolve()),
+            },
+        )
+        assert not ing_res.is_error
+        assert json.loads(ing_res.content[0].text)["units_inserted"] == 2
+
+        book2 = tmp_path / "book2"
+        init_project(book2, source_lang="ja", target_lang="en", project_name="Book Two")
+        open_res = await srv.call_tool("project_open", {"path": str(book2)})
+        assert json.loads(open_res.content[0].text)["project"]["name"] == "Book Two"
+
+        # Mismatched project_root blocks accidental cross-book write
+        with pytest.raises(ToolError, match="Active project root mismatch"):
+            await srv.call_tool(
+                "unit_put_batch",
+                {
+                    "updates": [{"unit_id": "main.u0001", "target_text": "Oops"}],
+                    "project_root": str(book1.resolve()),
+                },
+            )
+
+        # Unbound MCP server auto-detects workspace root via MCP roots/list and roots/list_changed
+        from mcp.types import NotificationParams
+
+        roots_srv = create_mcp_server(None, role="admin")
+        active_roots = [book1]
+
+        class _FakeSession:
+            client_capabilities = ClientCapabilities(roots=RootsCapability(listChanged=True))
+
+            async def list_roots(self) -> SimpleNamespace:
+                return SimpleNamespace(
+                    roots=[SimpleNamespace(uri=p.resolve().as_uri(), name=p.name) for p in active_roots]
+                )
+
+        fake_ctx = SimpleNamespace(session=_FakeSession())
+        info_wrapper = roots_srv._tool_manager.get_tool("project_info").fn
+        auto_info1 = await info_wrapper(sarcinator_mcp_ctx=fake_ctx)
+        assert Path(auto_info1["project"]["root"]) == book1.resolve()
+
+        # Firing notifications/roots/list_changed and switching workspace root re-binds cleanly
+        active_roots = [book2]
+        notif_entry = roots_srv._lowlevel_server.get_notification_handler("notifications/roots/list_changed")
+        assert notif_entry is not None
+        await notif_entry.handler(NotificationParams())
+
+        auto_info2 = await info_wrapper(sarcinator_mcp_ctx=fake_ctx)
+        assert Path(auto_info2["project"]["root"]) == book2.resolve()
+        assert auto_info2["project"]["name"] == "Book Two"
+
+    anyio.run(_run)
+
+    # CLI 'mcp' without --project outside any project folder starts cleanly with ctx=None
+    empty_dir = tmp_path / "empty_cwd"
+    empty_dir.mkdir()
+    captured: list[object] = []
+
+    import sarcinator.adapters.mcp_server as mcp_mod
+
+    monkeypatch.setattr(mcp_mod, "run_mcp_server", lambda ctx, **kw: captured.append(ctx))
+    monkeypatch.chdir(empty_dir)
+    assert cli_main(["mcp"]) == 0
+    assert captured == [None]
+

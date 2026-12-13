@@ -94,6 +94,12 @@ class ProjectContext:
         migrate(conn)
         return conn
 
+    def close(self) -> None:
+        """Dispose the cached SQLAlchemy Engine and release DB connections."""
+        if self._engine is not None:
+            self._engine.dispose()
+            self._engine = None
+
 
 def _merge_flag_defs(extra_flags: list[FlagDefinition] | None) -> list[FlagDefinition]:
     by_name: dict[str, FlagDefinition] = {f.name: f for f in DEFAULT_FLAGS}

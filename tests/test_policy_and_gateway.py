@@ -375,3 +375,46 @@ def test_batch_put_compact_pagination_and_nonterminal_resume(tmp_path: Path, mon
     assert admin.unit_get("brutus.u0001")["notes"] == "Checked"
 
 
+def test_dynamic_project_init_open_ingest_text_and_root_guardrail(tmp_path: Path) -> None:
+    from sarcinator.errors import ProjectNotFoundError, ValidationError
+
+    gw = WorkbenchGateway(None, role="admin", agent_id="mcp-admin")
+    unbound_info = gw.project_info()
+    assert unbound_info["project"] is None
+    assert "project.open" in unbound_info["role"]["allowed_tools"]
+    assert "project.init" in unbound_info["role"]["allowed_tools"]
+    assert "ingest.text" in unbound_info["role"]["allowed_tools"]
+
+    with pytest.raises(ProjectNotFoundError):
+        gw.unit_list()
+
+    proj_a = tmp_path / "book_a"
+    init_res = gw.project_init(str(proj_a), source_lang="la", target_lang="en", project_name="Book A")
+    assert init_res["active"] is True
+    assert init_res["project"]["name"] == "Book A"
+
+    src_a = proj_a / "source.txt"
+    src_a.write_text("[1] Alpha prima.\n\n[2] Secunda.\n", encoding="utf-8")
+    ing = gw.ingest_text("source.txt", "ch01", unit_pattern=r"^\[(?P<section>\d+)\]")
+    assert ing["units_inserted"] == 2
+    gw.unit_put("ch01.u0001", target_text="First alpha.", set_flags=["translated"])
+
+    # Create a second project and switch with project_open
+    proj_b = tmp_path / "book_b"
+    init_project(proj_b, source_lang="ja", target_lang="en", project_name="Book B")
+    switched = gw.project_open(str(proj_b))
+    assert switched["project"]["name"] == "Book B"
+    assert switched["counts"]["units"] == 0
+
+    # Writing with project_root pointing to Book A must fail while Book B is active
+    with pytest.raises(ValidationError, match="Active project root mismatch"):
+        gw.summary_put(content="Wrong book", project_root=str(proj_a))
+    assert gw.summary_list() == []
+
+    # Switching back works cleanly and passes matching project_root
+    gw.project_open(str(proj_a))
+    gw.unit_put("ch01.u0002", target_text="Second.", project_root=str(proj_a))
+    assert gw.unit_get("ch01.u0002")["target_text"] == "Second."
+    gw.ctx.close()
+
+

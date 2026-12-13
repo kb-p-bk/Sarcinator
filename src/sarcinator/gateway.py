@@ -10,10 +10,11 @@ from typing import Any
 
 from sqlalchemy import Connection, func, select
 
-from sarcinator.config import ProjectContext
+from sarcinator.config import ProjectContext, init_project
 from sarcinator.db.tables import entities, glossary_terms, summaries, unit_flags, units
-from sarcinator.errors import PermissionDeniedError
+from sarcinator.errors import PermissionDeniedError, ProjectNotFoundError, ValidationError
 from sarcinator.export import ExportProjector
+from sarcinator.ingest import md_file_to_bundles, txt_file_to_bundles
 from sarcinator.models import AttrDefinition, FlagDefinition
 from sarcinator.policy import RolePolicy
 from sarcinator.services import (
@@ -199,19 +200,59 @@ class WorkbenchGateway:
 
     def __init__(
         self,
-        ctx: ProjectContext,
+        ctx: ProjectContext | None = None,
         *,
         role: str = "admin",
         agent_id: str = "user",
     ) -> None:
-        self.ctx = ctx
-        self.policy = RolePolicy.from_config(ctx.config, role=role)
+        self._requested_role = role
+        self._ctx: ProjectContext | None = None
+        self.projector: ExportProjector | None = None
         self.agent_id = agent_id.strip() or "user"
-        self.projector = ExportProjector(ctx)
+        self.policy = RolePolicy.from_default_roles(role=role)
+        if ctx is not None:
+            self.ctx = ctx
+
+    @property
+    def current_ctx(self) -> ProjectContext | None:
+        """Return the currently bound ProjectContext, or None if unbound."""
+        return self._ctx
+
+    @property
+    def ctx(self) -> ProjectContext:
+        """Return the active ProjectContext or raise ProjectNotFoundError if unbound."""
+        if self._ctx is None:
+            raise ProjectNotFoundError(
+                "No active Sarcinator project. Pass --project, open a workspace with "
+                "sarcinator.toml, or call project_open(path) / project_init(path, source_lang, target_lang)."
+            )
+        return self._ctx
+
+    @ctx.setter
+    def ctx(self, value: ProjectContext | None) -> None:
+        self._ctx = value
+        if value is None:
+            self.projector = None
+            self.policy = RolePolicy.from_default_roles(role=self._requested_role)
+        else:
+            self.projector = ExportProjector(value)
+            self.policy = RolePolicy.from_config(value.config, role=self._requested_role)
+
+    def _require_ctx(self, project_root: str | None = None) -> ProjectContext:
+        ctx = self.ctx
+        if project_root is not None and str(project_root).strip():
+            expected = Path(project_root).expanduser().resolve()
+            if expected != ctx.root:
+                raise ValidationError(
+                    f"Active project root mismatch: expected {str(expected)!r}, "
+                    f"active project is {str(ctx.root)!r}. Call project_open({str(expected)!r}) first."
+                )
+        return ctx
 
     @contextmanager
-    def _conn(self) -> Iterator[Connection]:
-        conn = self.ctx.connect()
+    def _conn(self, *, project_root: str | None = None) -> Iterator[Connection]:
+        ctx = self._require_ctx(project_root)
+        conn = ctx.connect()
         try:
             yield conn
         finally:
@@ -295,36 +336,155 @@ class WorkbenchGateway:
                 item["new_value"] = None
         return plain
 
-    def project_info(self) -> dict[str, Any]:
+    def project_open(self, path: str = ".") -> dict[str, Any]:
+        """Bind or switch this gateway to the Sarcinator project at or above `path`."""
+        self.policy.require_tool("project.open")
+        new_ctx = ProjectContext.open(Path(path).expanduser())
+        # Verify role exists in target project before disposing the active context
+        RolePolicy.from_config(new_ctx.config, role=self._requested_role)
+        prev_ctx = self._ctx
+        if prev_ctx is not None and prev_ctx is not new_ctx:
+            prev_ctx.close()
+        self.ctx = new_ctx
+        return self.project_info()
+
+    def project_init(
+        self,
+        path: str,
+        source_lang: str,
+        target_lang: str,
+        *,
+        project_name: str = "",
+        export_mode: str = "on_write",
+        include_notes_in_target: bool = False,
+        include_flag_notes_in_target: bool = False,
+        include_flag_notes_in_bilingual: bool = False,
+        target_unit_label_attr: str = "",
+        target_summary_kinds: str | list[str] | None = None,
+        inline_target_summary_kinds: str | list[str] | None = None,
+        target_summary_links: bool = False,
+        flags: list[FlagDefinition | dict[str, Any] | str] | None = None,
+        attributes: list[AttrDefinition | dict[str, Any] | str] | None = None,
+        overwrite: bool = False,
+        activate: bool = True,
+    ) -> dict[str, Any]:
+        """Initialize a new Sarcinator workspace and optionally bind this gateway to it."""
+        self.policy.require_tool("project.init")
+        parsed_flags: list[FlagDefinition] = []
+        for item in flags or []:
+            if isinstance(item, FlagDefinition):
+                parsed_flags.append(item)
+            elif isinstance(item, dict):
+                parsed_flags.append(FlagDefinition(**item))
+            elif isinstance(item, str):
+                parts = item.split(":", 1)
+                parsed_flags.append(
+                    FlagDefinition(
+                        name=parts[0].strip(),
+                        description=parts[1].strip() if len(parts) > 1 else "",
+                        category="custom",
+                    )
+                )
+            else:
+                raise ValidationError(f"Invalid flag spec: {item!r}")
+
+        parsed_attrs: list[AttrDefinition] = []
+        for item in attributes or []:
+            if isinstance(item, AttrDefinition):
+                parsed_attrs.append(item)
+            elif isinstance(item, dict):
+                parsed_attrs.append(AttrDefinition(**item))
+            elif isinstance(item, str):
+                parts = item.split(":", 2)
+                parsed_attrs.append(
+                    AttrDefinition(
+                        name=parts[0].strip(),
+                        value_type=parts[1].strip() if len(parts) > 1 and parts[1].strip() else "string",
+                        default=parts[2].strip() if len(parts) > 2 else None,
+                    )
+                )
+            else:
+                raise ValidationError(f"Invalid attribute spec: {item!r}")
+
+        new_ctx = init_project(
+            Path(path).expanduser(),
+            source_lang=source_lang,
+            target_lang=target_lang,
+            project_name=project_name,
+            extra_flags=parsed_flags or None,
+            extra_attrs=parsed_attrs or None,
+            export_mode=export_mode,
+            include_notes_in_target=include_notes_in_target,
+            include_flag_notes_in_target=include_flag_notes_in_target,
+            include_flag_notes_in_bilingual=include_flag_notes_in_bilingual,
+            target_unit_label_attr=target_unit_label_attr,
+            target_summary_kinds=target_summary_kinds,
+            inline_target_summary_kinds=inline_target_summary_kinds,
+            target_summary_links=target_summary_links,
+            overwrite=overwrite,
+        )
+        if activate:
+            prev_ctx = self._ctx
+            if prev_ctx is not None and prev_ctx is not new_ctx:
+                prev_ctx.close()
+            self.ctx = new_ctx
+            info = self.project_info()
+            return {"initialized": str(new_ctx.root), "active": True, **info}
+        new_ctx.close()
+        return {
+            "initialized": str(new_ctx.root),
+            "active": False,
+            "project": {
+                "root": str(new_ctx.root),
+                "name": new_ctx.config.project_name,
+                "source_lang": new_ctx.config.source_lang,
+                "target_lang": new_ctx.config.target_lang,
+                "export_mode": new_ctx.config.export.mode,
+            },
+        }
+
+    def project_info(self, *, project_root: str | None = None) -> dict[str, Any]:
         self.policy.require_tool("project.info")
-        self.ctx.refresh_config()
-        with self._conn() as conn:
+        role_block = {
+            "name": self.policy.role,
+            "permissions": list(self.policy.permissions),
+            "allowed_tools": self.policy.allowed_tools(),
+        }
+        if self._ctx is None:
+            if project_root is not None and str(project_root).strip():
+                self._require_ctx(project_root)
+            return {
+                "project": None,
+                "role": role_block,
+                "counts": None,
+                "flag_definitions": [],
+                "attr_definitions": [],
+            }
+        ctx = self._require_ctx(project_root)
+        ctx.refresh_config()
+        with self._conn(project_root=project_root) as conn:
             flags = list_flags(conn)
             attrs = list_attrs(conn)
             counts = self._collect_counts(conn)
         return {
             "project": {
-                "root": str(self.ctx.root),
-                "name": self.ctx.config.project_name,
-                "source_lang": self.ctx.config.source_lang,
-                "target_lang": self.ctx.config.target_lang,
-                "export_mode": self.ctx.config.export.mode,
+                "root": str(ctx.root),
+                "name": ctx.config.project_name,
+                "source_lang": ctx.config.source_lang,
+                "target_lang": ctx.config.target_lang,
+                "export_mode": ctx.config.export.mode,
                 "export": {
-                    "mode": self.ctx.config.export.mode,
-                    "include_notes_in_target": self.ctx.config.export.include_notes_in_target,
-                    "include_flag_notes_in_target": self.ctx.config.export.include_flag_notes_in_target,
-                    "include_flag_notes_in_bilingual": self.ctx.config.export.include_flag_notes_in_bilingual,
-                    "target_unit_label_attr": self.ctx.config.export.target_unit_label_attr,
-                    "target_summary_kinds": list(self.ctx.config.export.target_summary_kinds),
-                    "inline_target_summary_kinds": list(self.ctx.config.export.inline_target_summary_kinds),
-                    "target_summary_links": self.ctx.config.export.target_summary_links,
+                    "mode": ctx.config.export.mode,
+                    "include_notes_in_target": ctx.config.export.include_notes_in_target,
+                    "include_flag_notes_in_target": ctx.config.export.include_flag_notes_in_target,
+                    "include_flag_notes_in_bilingual": ctx.config.export.include_flag_notes_in_bilingual,
+                    "target_unit_label_attr": ctx.config.export.target_unit_label_attr,
+                    "target_summary_kinds": list(ctx.config.export.target_summary_kinds),
+                    "inline_target_summary_kinds": list(ctx.config.export.inline_target_summary_kinds),
+                    "target_summary_links": ctx.config.export.target_summary_links,
                 },
             },
-            "role": {
-                "name": self.policy.role,
-                "permissions": list(self.policy.permissions),
-                "allowed_tools": self.policy.allowed_tools(),
-            },
+            "role": role_block,
             "counts": counts,
             "flag_definitions": to_plain(flags),
             "attr_definitions": to_plain(attrs),
@@ -375,9 +535,10 @@ class WorkbenchGateway:
         on_conflict: str = "error",
         overwrite_target: bool = False,
         auto_define_flags: bool = True,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         self.policy.require_tool("unit.import")
-        with self._conn() as conn:
+        with self._conn(project_root=project_root) as conn:
             if file_path is not None:
                 res = import_json_file(
                     conn,
@@ -419,8 +580,80 @@ class WorkbenchGateway:
                 scope_ids = {str(sid) for sid in scope_rows}
             elif res.scopes_created or res.scopes_updated:
                 scope_ids = {s.id for s in list_scopes(conn)}
+            assert self.projector is not None
             self.projector.maybe_auto_export(conn, scope_ids=scope_ids, project_meta=True)
             return to_plain(res)
+
+    def ingest_text(
+        self,
+        file_path: Path | str,
+        scope: str,
+        *,
+        title: str = "",
+        file_format: str = "auto",
+        mode: str = "paragraph",
+        min_chars: int | None = None,
+        max_chars: int | None = None,
+        split_headings: bool = False,
+        heading_level: int = 1,
+        chapter_pattern: str | None = None,
+        unit_pattern: str | None = None,
+        default_flags: list[str] | dict[str, Any] | None = None,
+        default_attributes: dict[str, Any] | None = None,
+        on_conflict: str = "error",
+        overwrite_target: bool = False,
+        project_root: str | None = None,
+    ) -> dict[str, Any]:
+        """Parse a .txt/.md file into canonical bundles and import into the active project."""
+        self.policy.require_tool("ingest.text")
+        ctx = self._require_ctx(project_root)
+        fpath = Path(file_path).expanduser()
+        if not fpath.is_absolute() and not fpath.is_file():
+            candidate = ctx.root / fpath
+            if candidate.is_file():
+                fpath = candidate
+        if not fpath.is_file():
+            raise ValidationError(f"Source file not found: {file_path!r}")
+
+        fmt = file_format.strip().lower() or "auto"
+        if fmt == "auto":
+            fmt = "md" if fpath.suffix.lower() in (".md", ".markdown") else "txt"
+        if fmt not in ("txt", "md"):
+            raise ValidationError(f"Invalid file_format {file_format!r}; expected 'auto', 'txt', or 'md'")
+
+        if fmt == "md":
+            bundles: dict[str, Any] | list[dict[str, Any]] = md_file_to_bundles(
+                fpath,
+                scope_slug=scope,
+                title=title,
+                split_headings=split_headings,
+                heading_level=heading_level,
+                unit_mode=mode,
+                min_chars=min_chars,
+                max_chars=max_chars,
+                unit_pattern=unit_pattern,
+                default_flags=default_flags,
+                default_attributes=default_attributes,
+            )
+        else:
+            bundles = txt_file_to_bundles(
+                fpath,
+                scope_slug=scope,
+                title=title,
+                unit_mode=mode,
+                min_chars=min_chars,
+                max_chars=max_chars,
+                unit_pattern=unit_pattern,
+                chapter_pattern=chapter_pattern,
+                default_flags=default_flags,
+                default_attributes=default_attributes,
+            )
+        return self.unit_import(
+            payload=bundles,
+            on_conflict=on_conflict,
+            overwrite_target=overwrite_target,
+            project_root=project_root,
+        )
 
     def unit_get(self, unit_id: str) -> dict[str, Any]:
         self.policy.require_tool("unit.get")
@@ -559,8 +792,10 @@ class WorkbenchGateway:
         merge_attributes: bool = True,
         reason: str = "",
         compact: bool = False,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         self.policy.require_tool("unit.put")
+        self._require_ctx(project_root)
         self._check_flag_permissions(set_flags=set_flags, clear_flags=clear_flags)
         if status in ("reviewed", "locked") and not self.policy.can_write_final():
             raise PermissionDeniedError(
@@ -569,7 +804,7 @@ class WorkbenchGateway:
         if attributes is not _UNSET:
             self.policy.require_permission("units:attr")
 
-        with self._conn() as conn:
+        with self._conn(project_root=project_root) as conn:
             unit = put_unit(
                 conn,
                 unit_id,
@@ -585,6 +820,7 @@ class WorkbenchGateway:
                 role=self.policy.role,
                 force_locked=self.policy.can_write_final(),
             )
+            assert self.projector is not None
             self.projector.maybe_auto_export(conn, scope_ids=[unit.scope_id])
             plain = to_plain(unit)
             return _compact_unit(plain, ack_only=True) if compact else plain
@@ -594,8 +830,10 @@ class WorkbenchGateway:
         updates: list[dict[str, Any]],
         *,
         compact: bool = True,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         self.policy.require_tool("unit.put_batch")
+        self._require_ctx(project_root)
         for idx, item in enumerate(updates):
             validate_batch_item_keys(
                 item,
@@ -616,7 +854,7 @@ class WorkbenchGateway:
             if item.get("attributes") is not None:
                 self.policy.require_permission("units:attr")
 
-        with self._conn() as conn:
+        with self._conn(project_root=project_root) as conn:
             updated_units = put_units_batch(
                 conn,
                 updates,
@@ -624,6 +862,7 @@ class WorkbenchGateway:
                 role=self.policy.role,
                 force_locked=self.policy.can_write_final(),
             )
+            assert self.projector is not None
             self.projector.maybe_auto_export(
                 conn, scope_ids={u.scope_id for u in updated_units}
             )
@@ -639,10 +878,11 @@ class WorkbenchGateway:
         set_flags: Any = None,
         clear_flags: list[str] | None = None,
         reason: str = "",
+        project_root: str | None = None,
     ) -> list[dict[str, Any]]:
         self.policy.require_tool("unit.flag")
         self._check_flag_permissions(set_flags=set_flags, clear_flags=clear_flags)
-        with self._conn() as conn:
+        with self._conn(project_root=project_root) as conn:
             units = set_unit_flags(
                 conn,
                 unit_ids,
@@ -652,6 +892,7 @@ class WorkbenchGateway:
                 agent_id=self.agent_id,
                 role=self.policy.role,
             )
+            assert self.projector is not None
             self.projector.maybe_auto_export(conn, scope_ids={u.scope_id for u in units})
             return to_plain(units)
 
@@ -662,9 +903,10 @@ class WorkbenchGateway:
         *,
         merge: bool = True,
         reason: str = "",
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         self.policy.require_tool("unit.attr")
-        with self._conn() as conn:
+        with self._conn(project_root=project_root) as conn:
             unit = set_unit_attrs(
                 conn,
                 unit_id,
@@ -674,6 +916,7 @@ class WorkbenchGateway:
                 agent_id=self.agent_id,
                 role=self.policy.role,
             )
+            assert self.projector is not None
             self.projector.maybe_auto_export(conn, scope_ids=[unit.scope_id])
             return to_plain(unit)
 
@@ -709,12 +952,13 @@ class WorkbenchGateway:
         include_flagged: bool = True,
         include_next_window: bool = True,
         compact: bool = False,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         """Return a single-call bootstrap payload for resuming a translation or review session."""
         self.policy.require_tool("session.resume")
         include_target = self.policy.can_read_target()
 
-        with self._conn() as conn:
+        with self._conn(project_root=project_root) as conn:
             counts = self._collect_counts(conn, scope=scope)
 
             summaries_grouped: dict[str, list[dict[str, Any]]] = {
@@ -866,10 +1110,10 @@ class WorkbenchGateway:
         }
 
     def unit_revert(
-        self, unit_id: str, revision_id: int, *, mode: str = "undo"
+        self, unit_id: str, revision_id: int, *, mode: str = "undo", project_root: str | None = None
     ) -> dict[str, Any]:
         self.policy.require_tool("unit.revert")
-        with self._conn() as conn:
+        with self._conn(project_root=project_root) as conn:
             unit = revert_unit(
                 conn,
                 unit_id,
@@ -879,6 +1123,7 @@ class WorkbenchGateway:
                 role=self.policy.role,
                 force_locked=self.policy.can_write_final(),
             )
+            assert self.projector is not None
             self.projector.maybe_auto_export(conn, scope_ids=[unit.scope_id])
             return to_plain(unit)
 
@@ -892,9 +1137,10 @@ class WorkbenchGateway:
         scope: str | None = None,
         start_unit_id: str | None = None,
         end_unit_id: str | None = None,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         self.policy.require_tool("summary.put")
-        with self._conn() as conn:
+        with self._conn(project_root=project_root) as conn:
             summary = put_summary(
                 conn,
                 content=content,
@@ -907,6 +1153,7 @@ class WorkbenchGateway:
                 agent_id=self.agent_id,
                 role=self.policy.role,
             )
+            assert self.projector is not None
             self.projector.maybe_auto_export(conn, memory=True)
             return to_plain(summary)
 
@@ -922,10 +1169,13 @@ class WorkbenchGateway:
         with self._conn() as conn:
             return to_plain(list_summaries(conn, scope=scope, kind=kind, limit=limit))
 
-    def summary_delete(self, summary_id: str) -> dict[str, Any]:
+    def summary_delete(
+        self, summary_id: str, *, project_root: str | None = None
+    ) -> dict[str, Any]:
         self.policy.require_tool("summary.delete")
-        with self._conn() as conn:
+        with self._conn(project_root=project_root) as conn:
             delete_summary(conn, summary_id)
+            assert self.projector is not None
             self.projector.maybe_auto_export(conn, memory=True)
             return {"deleted": summary_id}
 
@@ -940,9 +1190,10 @@ class WorkbenchGateway:
         traits: dict[str, Any] | None = None,
         first_seen_unit_id: str | None = None,
         entity_id: str | None = None,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         self.policy.require_tool("entity.put")
-        with self._conn() as conn:
+        with self._conn(project_root=project_root) as conn:
             ent = put_entity(
                 conn,
                 canonical_name=canonical_name,
@@ -954,6 +1205,7 @@ class WorkbenchGateway:
                 first_seen_unit_id=first_seen_unit_id,
                 entity_id=entity_id,
             )
+            assert self.projector is not None
             self.projector.maybe_auto_export(conn, memory=True)
             return to_plain(ent)
 
@@ -976,9 +1228,10 @@ class WorkbenchGateway:
         scope: str | None = None,
         start_unit_id: str | None = None,
         end_unit_id: str | None = None,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         self.policy.require_tool("entity.state_add")
-        with self._conn() as conn:
+        with self._conn(project_root=project_root) as conn:
             st = add_entity_state(
                 conn,
                 entity_id_or_name,
@@ -988,6 +1241,7 @@ class WorkbenchGateway:
                 start_unit_id=start_unit_id,
                 end_unit_id=end_unit_id,
             )
+            assert self.projector is not None
             self.projector.maybe_auto_export(conn, memory=True)
             return to_plain(st)
 
@@ -1008,13 +1262,15 @@ class WorkbenchGateway:
         locked: bool = False,
         scope: str | None = None,
         term_id: str | None = None,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         self.policy.require_tool("term.put")
+        self._require_ctx(project_root)
         if locked and not self.policy.can_lock_glossary():
             raise PermissionDeniedError(
                 f"Role {self.policy.role!r} lacks 'glossary:lock' permission"
             )
-        with self._conn() as conn:
+        with self._conn(project_root=project_root) as conn:
             term = put_term(
                 conn,
                 source_term=source_term,
@@ -1028,6 +1284,7 @@ class WorkbenchGateway:
                 term_id=term_id,
                 force_locked=self.policy.can_lock_glossary(),
             )
+            assert self.projector is not None
             self.projector.maybe_auto_export(conn, glossary=True)
             return to_plain(term)
 
@@ -1036,8 +1293,10 @@ class WorkbenchGateway:
         terms: list[dict[str, Any]],
         *,
         compact: bool = True,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         self.policy.require_tool("term.put_batch")
+        self._require_ctx(project_root)
         for idx, item in enumerate(terms):
             validate_batch_item_keys(
                 item,
@@ -1051,13 +1310,14 @@ class WorkbenchGateway:
                 raise PermissionDeniedError(
                     f"Role {self.policy.role!r} lacks 'glossary:lock' permission"
                 )
-        with self._conn() as conn:
+        with self._conn(project_root=project_root) as conn:
             saved_terms = put_terms_batch(
                 conn,
                 terms,
                 force_locked=self.policy.can_lock_glossary(),
             )
             if saved_terms:
+                assert self.projector is not None
                 self.projector.maybe_auto_export(conn, glossary=True)
             plain_list = to_plain(saved_terms)
             if compact:
@@ -1101,45 +1361,14 @@ class WorkbenchGateway:
         *,
         locked: bool = True,
         scope: str | None = None,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         self.policy.require_tool("term.lock")
-        with self._conn() as conn:
+        with self._conn(project_root=project_root) as conn:
             term = lock_term(conn, term_id_or_source, locked=locked, scope=scope)
+            assert self.projector is not None
             self.projector.maybe_auto_export(conn, glossary=True)
             return to_plain(term)
-
-    def term_put_batch(
-        self,
-        terms: list[dict[str, Any]],
-        *,
-        compact: bool = True,
-    ) -> dict[str, Any]:
-        self.policy.require_tool("term.put_batch")
-        for idx, item in enumerate(terms):
-            validate_batch_item_keys(
-                item,
-                idx,
-                allowed_keys=TERM_BATCH_ALLOWED_KEYS,
-                required_keys=("source_term",),
-                key_hints=TERM_BATCH_KEY_HINTS,
-                label="Batch term item",
-            )
-            if item.get("locked") and not self.policy.can_lock_glossary():
-                raise PermissionDeniedError(
-                    f"Role {self.policy.role!r} lacks 'glossary:lock' permission"
-                )
-        with self._conn() as conn:
-            saved_terms = put_terms_batch(
-                conn,
-                terms,
-                force_locked=self.policy.can_lock_glossary(),
-            )
-            if saved_terms:
-                self.projector.maybe_auto_export(conn, glossary=True)
-            plain_list = to_plain(saved_terms)
-            if compact:
-                plain_list = [_compact_term(t) for t in plain_list]
-            return {"updated": len(plain_list), "terms": plain_list}
 
     def term_scan(
         self,
@@ -1283,10 +1512,12 @@ class WorkbenchGateway:
         glossary: bool = False,
         memory: bool = False,
         all_items: bool = False,
+        project_root: str | None = None,
     ) -> dict[str, Any]:
         self.policy.require_tool("export.run")
         written: list[Path] = []
-        with self._conn() as conn:
+        with self._conn(project_root=project_root) as conn:
+            assert self.projector is not None
             if all_items or (not scope and not glossary and not memory):
                 written = self.projector.export_all(conn)
             else:

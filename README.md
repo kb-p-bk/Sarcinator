@@ -118,7 +118,20 @@ Use this in Antigravity, Kiro, Claude Desktop, or Cursor when one agent handles 
 }
 ```
 
-If `sarcinator` is installed globally (`uv tool install .`), you can invoke it directly without `uv run`:
+If `sarcinator` is installed globally (`uv tool install .`), you can configure it once **without `--project`**—the MCP server auto-detects the workspace from MCP `roots/list` (including `roots/list_changed`) and exposes `project_open`, `project_init`, and `ingest_text` (plus optional `project_root` write guards):
+
+```json
+{
+  "mcpServers": {
+    "sarcinator": {
+      "command": "sarcinator",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Or pin a specific project directory and role explicitly:
 
 ```json
 {
