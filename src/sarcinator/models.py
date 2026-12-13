@@ -101,6 +101,10 @@ class ExportConfig:
     target_summary_kinds: list[str] = field(default_factory=list)
     inline_target_summary_kinds: list[str] = field(default_factory=list)
     target_summary_links: bool = False
+    target_section_heading_kinds: list[str] = field(default_factory=list)
+    target_section_breaks: bool = False
+    target_heading_attr: str = ""
+    target_break_flag: str = ""
 
 
 @dataclass(slots=True)

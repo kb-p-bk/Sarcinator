@@ -53,6 +53,10 @@ def dump_config_toml(config: ProjectConfig) -> str:
         f"target_summary_kinds = {_toml_list(config.export.target_summary_kinds)}",
         f"inline_target_summary_kinds = {_toml_list(config.export.inline_target_summary_kinds)}",
         f"target_summary_links = {'true' if config.export.target_summary_links else 'false'}",
+        f"target_section_heading_kinds = {_toml_list(config.export.target_section_heading_kinds)}",
+        f"target_section_breaks = {'true' if config.export.target_section_breaks else 'false'}",
+        f"target_heading_attr = {_toml_str(config.export.target_heading_attr)}",
+        f"target_break_flag = {_toml_str(config.export.target_break_flag)}",
         "",
         "[roles]",
     ]
@@ -114,6 +118,10 @@ def load_config(project_root: Path | str) -> ProjectConfig:
         target_summary_kinds=_toml_str_list(exp_raw.get("target_summary_kinds", [])),
         inline_target_summary_kinds=_toml_str_list(exp_raw.get("inline_target_summary_kinds", [])),
         target_summary_links=bool(exp_raw.get("target_summary_links", False)),
+        target_section_heading_kinds=_toml_str_list(exp_raw.get("target_section_heading_kinds", [])),
+        target_section_breaks=bool(exp_raw.get("target_section_breaks", False)),
+        target_heading_attr=str(exp_raw.get("target_heading_attr", "")),
+        target_break_flag=str(exp_raw.get("target_break_flag", "")),
     )
 
     roles_raw = raw.get("roles", {})

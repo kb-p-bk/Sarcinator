@@ -53,6 +53,10 @@ For inflected languages (Latin, Greek, etc.), `term_put(..., aliases=[...])` sup
 - `target_summary_kinds = ["introduction", "translator_approach"]` (exports matching SQLite `summary_put` entries as companion Markdown files next to `exports/target/<scope>.md` without altering the translated scope file or unit counts; named by explicit `summary_id` when not `sum_*`, else unique `kind`, else lowercased `title`)
 - `target_summary_links = true|false` (adds clickable `./<companion>.md` navigation links right below `# <Scope Title>` in `exports/target/<scope>.md`)
 - `inline_target_summary_kinds = ["translator_approach", "introduction"]` (embeds matching SQLite summaries in that order at the top of `exports/target/<scope>.md` while keeping bilingual/JSON exports 1:1)
+- `target_section_heading_kinds = ["recap"]` (or `["chapter", "recap"]`: whenever a unit matches a summary's `start_unit_id`, renders `## <summary.title>`—or `##`, `###`, `####` by kind list order—right above that unit in `exports/target/<scope>.md`; updates live on `summary_put`/`summary_delete`)
+- `target_section_breaks = true|false` (emits `---` above units that introduce a section heading after earlier units, avoiding leading breaks under `# <Scope Title>` or duplicating `inline_target_summary_kinds` dividers)
+- `target_heading_attr = "<attr>"` (renders `## <attr_val>` above a unit whenever that unit attribute is non-empty and changes from the previous unit)
+- `target_break_flag = "<flag>"` (emits `---` above any unit carrying that flag with a truthy value after earlier units, deduplicated with `target_section_breaks`)
 
 ## Canonical JSON Import Shape
 

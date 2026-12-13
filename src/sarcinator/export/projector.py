@@ -115,6 +115,33 @@ class ExportProjector:
         matching.sort(key=lambda s: kind_order[s.kind])
         return matching
 
+    def _select_section_headings(
+        self, summaries: list[Summary], scope_id: str
+    ) -> dict[str, list[tuple[int, str]]]:
+        kinds = [
+            k.strip().lower()
+            for k in self.ctx.config.export.target_section_heading_kinds
+            if k.strip()
+        ]
+        if not kinds:
+            return {}
+        single_kind = len(kinds) == 1
+        out: dict[str, list[tuple[int, str]]] = {}
+        for idx, kind in enumerate(kinds):
+            level = 2 if single_kind else min(2 + idx, 4)
+            for s in summaries:
+                if s.kind.strip().lower() != kind:
+                    continue
+                if s.scope_id is not None and s.scope_id != scope_id:
+                    continue
+                if not s.start_unit_id:
+                    continue
+                title = s.title.strip()
+                if not title:
+                    continue
+                out.setdefault(s.start_unit_id, []).append((level, title))
+        return out
+
     def export_scope(self, conn: Connection, scope_ref: str) -> list[Path]:
         """Export a single scope's target MD, bilingual MD, and JSON files."""
         self._sync_config()
@@ -126,8 +153,10 @@ class ExportProjector:
         if "md_target" in self.formats:
             inline_sums: list[Summary] = []
             companion_links: list[tuple[str, str]] = []
+            section_headings: dict[str, list[tuple[int, str]]] = {}
             need_summaries = bool(
                 self.ctx.config.export.inline_target_summary_kinds
+                or self.ctx.config.export.target_section_heading_kinds
                 or (
                     self.ctx.config.export.target_summary_links
                     and self.ctx.config.export.target_summary_kinds
@@ -136,6 +165,7 @@ class ExportProjector:
             if need_summaries:
                 all_summaries = list_summaries(conn, limit=1_000_000)
                 inline_sums = self._select_inline_summaries(all_summaries, scope.id)
+                section_headings = self._select_section_headings(all_summaries, scope.id)
                 if self.ctx.config.export.target_summary_links:
                     inlined_ids = {s.id for s in inline_sums}
                     planned = self._plan_companion_summaries(
@@ -158,6 +188,10 @@ class ExportProjector:
                         unit_label_attr=self.ctx.config.export.target_unit_label_attr,
                         companion_links=companion_links or None,
                         inline_summaries=inline_sums or None,
+                        section_headings=section_headings or None,
+                        section_breaks=self.ctx.config.export.target_section_breaks,
+                        heading_attr=self.ctx.config.export.target_heading_attr,
+                        break_flag=self.ctx.config.export.target_break_flag,
                     ),
                 )
             )
@@ -281,9 +315,13 @@ class ExportProjector:
             written.extend(self.export_glossary(conn))
         if memory:
             written.extend(self.export_memory(conn))
-            if self.ctx.config.export.inline_target_summary_kinds or (
-                self.ctx.config.export.target_summary_links
-                and self.ctx.config.export.target_summary_kinds
+            if (
+                self.ctx.config.export.inline_target_summary_kinds
+                or self.ctx.config.export.target_section_heading_kinds
+                or (
+                    self.ctx.config.export.target_summary_links
+                    and self.ctx.config.export.target_summary_kinds
+                )
             ):
                 already = set(scope_ids or [])
                 for sc in list_scopes(conn):

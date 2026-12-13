@@ -130,6 +130,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--target-summary-kind", action="append", help="Summary kind exported as a companion Markdown file in exports/target/ (repeatable)")
     p_init.add_argument("--inline-target-summary-kind", action="append", help="Summary kind embedded at the top of exports/target/<scope>.md (repeatable)")
     p_init.add_argument("--target-summary-links", action="store_true", help="Prepend navigation links to companion summary files in exports/target/<scope>.md")
+    p_init.add_argument("--target-section-heading-kind", action="append", help="Summary kind whose start_unit_id injects section headings above matching units in exports/target/<scope>.md (repeatable)")
+    p_init.add_argument("--target-section-breaks", action="store_true", help="Emit --- horizontal breaks above anchored section headings in exports/target/<scope>.md")
+    p_init.add_argument("--target-heading-attr", default="", help="Unit attribute name rendered as ## heading whenever its non-empty value changes in target exports")
+    p_init.add_argument("--target-break-flag", default="", help="Unit flag name that emits a --- break above the unit in target exports")
     p_init.add_argument("--flag", action="append", help="Custom flag spec 'name[:description]'")
     p_init.add_argument("--attr", action="append", help="Custom attr spec 'name[:type[:default]]'")
     p_init.add_argument("--overwrite", action="store_true")
@@ -492,6 +496,10 @@ def _dispatch(args: argparse.Namespace) -> Any:
             target_summary_kinds=args.target_summary_kind,
             inline_target_summary_kinds=args.inline_target_summary_kind,
             target_summary_links=args.target_summary_links,
+            target_section_heading_kinds=args.target_section_heading_kind,
+            target_section_breaks=args.target_section_breaks,
+            target_heading_attr=args.target_heading_attr,
+            target_break_flag=args.target_break_flag,
             overwrite=args.overwrite,
         )
         return {

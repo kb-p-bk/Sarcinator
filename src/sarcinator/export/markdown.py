@@ -35,8 +35,12 @@ def render_scope_target_md(
     unit_label_attr: str = "",
     companion_links: list[tuple[str, str]] | None = None,
     inline_summaries: list[Summary] | None = None,
+    section_headings: dict[str, list[tuple[int, str]]] | None = None,
+    section_breaks: bool = False,
+    heading_attr: str = "",
+    break_flag: str = "",
 ) -> str:
-    """Render target-language reading Markdown for a scope, optionally including links, inline summaries, labels, and notes."""
+    """Render target-language reading Markdown for a scope, including optional headings, breaks, links, summaries, labels, and notes."""
     heading = scope.title or scope.slug
     lines: list[str] = [f"# {heading}", ""]
     if companion_links:
@@ -50,7 +54,34 @@ def render_scope_target_md(
         if units:
             lines.append("---")
             lines.append("")
-    for u in units:
+    prev_heading_attr_val: str | None = None
+    for idx, u in enumerate(units):
+        u_headings = [
+            (lvl, title.strip())
+            for lvl, title in (section_headings.get(u.id, []) if section_headings else [])
+            if title.strip()
+        ]
+        attr_heading = ""
+        if heading_attr and heading_attr in u.attributes:
+            raw_val = u.attributes.get(heading_attr)
+            if raw_val is not None:
+                candidate = str(raw_val).strip()
+                if candidate and candidate != prev_heading_attr_val:
+                    attr_heading = candidate
+                    prev_heading_attr_val = candidate
+        has_flag_break = bool(
+            break_flag and break_flag in u.flags and bool(u.flags[break_flag].value)
+        )
+        has_section_break = bool(section_breaks and (u_headings or attr_heading))
+        if idx > 0 and (has_flag_break or has_section_break):
+            lines.append("---")
+            lines.append("")
+        for level, title in u_headings:
+            lines.append(f"{'#' * level} {title}")
+            lines.append("")
+        if attr_heading:
+            lines.append(f"## {attr_heading}")
+            lines.append("")
         body = u.target_text.strip() if u.target_text.strip() else f"_[Untranslated: {u.id}]_"
         if unit_label_attr and unit_label_attr in u.attributes:
             label = str(u.attributes[unit_label_attr]).strip()

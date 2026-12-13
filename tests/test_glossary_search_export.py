@@ -7,9 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from sarcinator.config import init_project
+from sarcinator.config import ProjectContext, init_project
 from sarcinator.errors import PermissionDeniedError, ValidationError
 from sarcinator.export import ExportProjector
+from sarcinator.gateway import WorkbenchGateway
 from sarcinator.services import (
     import_bundle,
     index_embeddings,
@@ -548,5 +549,169 @@ def test_export_target_summary_links_and_inline_order(tmp_path: Path) -> None:
         "translator_approach",
         "introduction",
     ]
+
+
+def test_target_section_headings_breaks_and_heading_attr(tmp_path: Path) -> None:
+    gw = WorkbenchGateway(None, role="admin")
+    info = gw.project_init(
+        str(tmp_path),
+        source_lang="fr",
+        target_lang="en",
+        project_name="Le Pere Goriot",
+        flags=["scene_break:Scene transition break"],
+        attributes=["chapter", "section"],
+        target_unit_label_attr="section",
+        inline_target_summary_kinds=["introduction"],
+        target_section_heading_kinds=["chapter", "recap"],
+        target_section_breaks=True,
+        target_heading_attr="chapter",
+        target_break_flag="scene_break",
+    )
+    exp = info["project"]["export"]
+    assert exp["target_section_heading_kinds"] == ["chapter", "recap"]
+    assert exp["target_section_breaks"] is True
+    assert exp["target_heading_attr"] == "chapter"
+    assert exp["target_break_flag"] == "scene_break"
+
+    gw.unit_import(
+        {
+            "scope": {"slug": "ch01", "title": "A Bourgeois Boarding House", "seq": 1},
+            "units": [
+                {
+                    "seq": 1,
+                    "source_text": "Mme Vauquer...",
+                    "target_text": "Madame Vauquer keeps a boarding house.",
+                    "status": "translated",
+                    "attributes": {"chapter": "Part I", "section": "1"},
+                },
+                {
+                    "seq": 2,
+                    "source_text": "La salle...",
+                    "target_text": "The dining room smells of -rama.",
+                    "status": "translated",
+                    "attributes": {"chapter": "Part I", "section": "2"},
+                    "flags": {"scene_break": True},
+                },
+                {
+                    "seq": 3,
+                    "source_text": "Rastignac...",
+                    "target_text": "Eugene de Rastignac enters.",
+                    "status": "translated",
+                    "attributes": {"chapter": "Part I", "section": "3"},
+                },
+                {
+                    "seq": 4,
+                    "source_text": "Taillefer...",
+                    "target_text": "Taillefer rejects his daughter.",
+                    "status": "translated",
+                    "attributes": {"chapter": "Part II", "section": "4"},
+                    "flags": {"scene_break": True},
+                },
+            ],
+        }
+    )
+    gw.scope_upsert({"slug": "other", "title": "Other Scope", "seq": 2})
+
+    # Frontmatter summary + anchored chapter/recap headings (plus another scope's summary that must not leak)
+    gw.summary_put(
+        summary_id="intro",
+        kind="introduction",
+        scope="ch01",
+        title="Translator Note",
+        content="Set in 1819 Paris.",
+    )
+    gw.summary_put(
+        kind="chapter",
+        scope="ch01",
+        title="The Maison Vauquer",
+        content="Chapter opening.",
+        start_unit_id="ch01.u0001",
+    )
+    recap1 = gw.summary_put(
+        kind="recap",
+        scope="ch01",
+        title="Scene 1 - Setting the Stage",
+        content="Opening description.",
+        start_unit_id="ch01.u0001",
+    )
+    recap3 = gw.summary_put(
+        kind="recap",
+        scope="ch01",
+        title="Scene 3 - Rastignac Arrives",
+        content="Young student.",
+        start_unit_id="ch01.u0003",
+    )
+    # Blank title summary should not produce an empty heading
+    gw.summary_put(
+        kind="recap",
+        scope="ch01",
+        title="   ",
+        content="Untitles notes.",
+        start_unit_id="ch01.u0002",
+    )
+    # Summary scoped to another chapter pointing elsewhere shouldn't show in ch01
+    gw.summary_put(
+        kind="recap",
+        scope="other",
+        title="Wrong Scope Heading",
+        content="Should stay isolated.",
+        start_unit_id="ch01.u0002",
+    )
+
+    target_md = (tmp_path / "exports" / "target" / "ch01.md").read_text(encoding="utf-8")
+    assert target_md == (
+        "# A Bourgeois Boarding House\n\n"
+        "## Translator Note\n\nSet in 1819 Paris.\n\n"
+        "---\n\n"
+        "## The Maison Vauquer\n\n"
+        "### Scene 1 - Setting the Stage\n\n"
+        "## Part I\n\n"
+        "### [1]\n\n"
+        "Madame Vauquer keeps a boarding house.\n\n"
+        "---\n\n"
+        "### [2]\n\n"
+        "The dining room smells of -rama.\n\n"
+        "---\n\n"
+        "### Scene 3 - Rastignac Arrives\n\n"
+        "### [3]\n\n"
+        "Eugene de Rastignac enters.\n\n"
+        "---\n\n"
+        "## Part II\n\n"
+        "### [4]\n\n"
+        "Taillefer rejects his daughter.\n"
+    )
+
+    # Bilingual stays pure 1:1 without prose breaks/section headings injected
+    bilingual_md = (tmp_path / "exports" / "bilingual" / "ch01.md").read_text(encoding="utf-8")
+    assert "### Scene 3 - Rastignac Arrives" not in bilingual_md
+
+    # Deleting recap3 automatically updates exports/target/ch01.md on_write
+    gw.summary_delete(recap3["id"])
+    updated_md = (tmp_path / "exports" / "target" / "ch01.md").read_text(encoding="utf-8")
+    assert "### Scene 3 - Rastignac Arrives" not in updated_md
+    assert recap1["title"] in updated_md
+    assert "Wrong Scope Heading" not in updated_md
+
+    # Hot-reloading sarcinator.toml with single kind renders ## instead of ### and disables breaks
+    toml_path = tmp_path / "sarcinator.toml"
+    toml_text = (
+        toml_path.read_text(encoding="utf-8")
+        .replace('target_section_heading_kinds = ["chapter", "recap"]', 'target_section_heading_kinds = ["recap"]')
+        .replace("target_section_breaks = true", "target_section_breaks = false")
+        .replace('target_heading_attr = "chapter"', 'target_heading_attr = ""')
+        .replace('target_break_flag = "scene_break"', 'target_break_flag = ""')
+    )
+    toml_path.write_text(toml_text, encoding="utf-8")
+
+    gw.export_run(scope="ch01")
+    single_kind_md = (tmp_path / "exports" / "target" / "ch01.md").read_text(encoding="utf-8")
+    assert "## Scene 1 - Setting the Stage" in single_kind_md
+    assert "### Scene 1 - Setting the Stage" not in single_kind_md
+    assert "## Part II" not in single_kind_md
+    ctx = ProjectContext.open(tmp_path)
+    try:
+        assert ctx.config.export.target_section_heading_kinds == ["recap"]
+    finally:
+        ctx.close()
 
 

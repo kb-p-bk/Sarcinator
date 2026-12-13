@@ -133,6 +133,10 @@ def init_project(
     target_summary_kinds: str | list[str] | None = None,
     inline_target_summary_kinds: str | list[str] | None = None,
     target_summary_links: bool = False,
+    target_section_heading_kinds: str | list[str] | None = None,
+    target_section_breaks: bool = False,
+    target_heading_attr: str = "",
+    target_break_flag: str = "",
     overwrite: bool = False,
 ) -> ProjectContext:
     """Initialize a new Sarcinator project in root."""
@@ -169,6 +173,10 @@ def init_project(
             target_summary_kinds=_normalize_str_list(target_summary_kinds),
             inline_target_summary_kinds=_normalize_str_list(inline_target_summary_kinds),
             target_summary_links=target_summary_links,
+            target_section_heading_kinds=_normalize_str_list(target_section_heading_kinds),
+            target_section_breaks=target_section_breaks,
+            target_heading_attr=target_heading_attr.strip(),
+            target_break_flag=target_break_flag.strip(),
         ),
         roles={k: list(v) for k, v in DEFAULT_ROLES.items()},
         flags=flags,
