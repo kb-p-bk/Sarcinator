@@ -137,6 +137,9 @@ def init_project(
     target_section_breaks: bool = False,
     target_heading_attr: str = "",
     target_break_flag: str = "",
+    target_toc: bool = False,
+    target_toc_collapsible: bool = False,
+    target_toc_title: str = "Contents",
     overwrite: bool = False,
 ) -> ProjectContext:
     """Initialize a new Sarcinator project in root."""
@@ -177,6 +180,9 @@ def init_project(
             target_section_breaks=target_section_breaks,
             target_heading_attr=target_heading_attr.strip(),
             target_break_flag=target_break_flag.strip(),
+            target_toc=target_toc,
+            target_toc_collapsible=target_toc_collapsible,
+            target_toc_title=target_toc_title.strip() if target_toc_title is not None else "Contents",
         ),
         roles={k: list(v) for k, v in DEFAULT_ROLES.items()},
         flags=flags,

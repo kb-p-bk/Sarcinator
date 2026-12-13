@@ -57,6 +57,8 @@ For inflected languages (Latin, Greek, etc.), `term_put(..., aliases=[...])` sup
 - `target_section_breaks = true|false` (emits `---` above units that introduce a section heading after earlier units, avoiding leading breaks under `# <Scope Title>` or duplicating `inline_target_summary_kinds` dividers)
 - `target_heading_attr = "<attr>"` (renders `## <attr_val>` above a unit whenever that unit attribute is non-empty and changes from the previous unit)
 - `target_break_flag = "<flag>"` (emits `---` above any unit carrying that flag with a truthy value after earlier units, deduplicated with `target_section_breaks`)
+- `target_toc = true|false` (when `target_section_heading_kinds` or `target_heading_attr` emits headings, prepends a nested GFM/VS Code anchor Table of Contents under `# <Scope Title>` / `target_summary_links`)
+- `target_toc_collapsible = true|false` and `target_toc_title = "Contents"` (wraps the TOC in `<details><summary>...</summary>...</details>` when collapsible, or renders `## <target_toc_title>` otherwise)
 
 ## Canonical JSON Import Shape
 

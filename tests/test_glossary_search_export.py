@@ -715,3 +715,166 @@ def test_target_section_headings_breaks_and_heading_attr(tmp_path: Path) -> None
         ctx.close()
 
 
+def test_target_toc_nested_gfm_slugs_and_collapsible(tmp_path: Path) -> None:
+    gw = WorkbenchGateway(None, role="admin")
+    info = gw.project_init(
+        str(tmp_path),
+        source_lang="fr",
+        target_lang="en",
+        project_name="Le Pere Goriot",
+        attributes=["part"],
+        target_summary_kinds=["introduction"],
+        target_summary_links=True,
+        target_section_heading_kinds=["chapter", "recap", "beat"],
+        target_section_breaks=True,
+        target_heading_attr="part",
+        target_toc=True,
+        target_toc_collapsible=False,
+        target_toc_title="Contents",
+    )
+    exp = info["project"]["export"]
+    assert exp["target_toc"] is True
+    assert exp["target_toc_collapsible"] is False
+    assert exp["target_toc_title"] == "Contents"
+
+    gw.unit_import(
+        {
+            "scope": {"slug": "goriot", "title": "Le Pere Goriot", "seq": 1},
+            "units": [
+                {
+                    "seq": 1,
+                    "source_text": "u1",
+                    "target_text": "Opening lines.",
+                    "status": "translated",
+                    "attributes": {"part": "Paris & Vauquer"},
+                },
+                {
+                    "seq": 2,
+                    "source_text": "u2",
+                    "target_text": "Dinner talk.",
+                    "status": "translated",
+                },
+                {
+                    "seq": 3,
+                    "source_text": "u3",
+                    "target_text": "Encore!",
+                    "status": "translated",
+                },
+            ],
+        }
+    )
+
+    # Without any section headings or part attrs, Wait: u1 has part="Paris & Vauquer".
+    # Test empty-heading case on a second scope with no headings at all.
+    gw.unit_import(
+        {
+            "scope": {"slug": "plain", "title": "Plain Scope", "seq": 2},
+            "units": [{"seq": 1, "source_text": "p1", "target_text": "Just prose.", "status": "translated"}],
+        }
+    )
+    plain_md = (tmp_path / "exports" / "target" / "plain.md").read_text(encoding="utf-8")
+    assert "## Contents" not in plain_md
+    assert "<details>" not in plain_md
+
+    # Add companion introduction + multi-depth headings including punctuation & duplicate titles
+    gw.summary_put(
+        summary_id="introduction",
+        kind="introduction",
+        scope="goriot",
+        title="Introduction",
+        content="Historical background.",
+    )
+    gw.summary_put(
+        kind="chapter",
+        scope="goriot",
+        title="Scene 1 — Taillefer's Rejection & the -rama Dinner",
+        content="Chapter summary.",
+        start_unit_id="goriot.u0001",
+    )
+    gw.summary_put(
+        kind="recap",
+        scope="goriot",
+        title="The Boarding House",
+        content="Recap summary.",
+        start_unit_id="goriot.u0001",
+    )
+    gw.summary_put(
+        kind="beat",
+        scope="goriot",
+        title="Morning Coffee!",
+        content="Beat summary.",
+        start_unit_id="goriot.u0001",
+    )
+    # Repeated headings on units 2 & 3 must deduplicate slugs (-1, -2)
+    gw.summary_put(
+        kind="recap",
+        scope="goriot",
+        title="The Boarding House",
+        content="Second recap with same title.",
+        start_unit_id="goriot.u0002",
+    )
+    gw.summary_put(
+        kind="recap",
+        scope="goriot",
+        title="The Boarding House",
+        content="Third recap with same title.",
+        start_unit_id="goriot.u0003",
+    )
+
+    toc_md = (tmp_path / "exports" / "target" / "goriot.md").read_text(encoding="utf-8")
+    assert toc_md == (
+        "# Le Pere Goriot\n\n"
+        "- [Introduction](./introduction.md)\n\n"
+        "## Contents\n\n"
+        "- [Scene 1 — Taillefer's Rejection & the -rama Dinner](#scene-1--taillefers-rejection--the--rama-dinner)\n"
+        "  - [The Boarding House](#the-boarding-house)\n"
+        "    - [Morning Coffee!](#morning-coffee)\n"
+        "- [Paris & Vauquer](#paris--vauquer)\n"
+        "  - [The Boarding House](#the-boarding-house-1)\n"
+        "  - [The Boarding House](#the-boarding-house-2)\n\n"
+        "---\n\n"
+        "## Scene 1 — Taillefer's Rejection & the -rama Dinner\n\n"
+        "### The Boarding House\n\n"
+        "#### Morning Coffee!\n\n"
+        "## Paris & Vauquer\n\n"
+        "Opening lines.\n\n"
+        "---\n\n"
+        "### The Boarding House\n\n"
+        "Dinner talk.\n\n"
+        "---\n\n"
+        "### The Boarding House\n\n"
+        "Encore!\n"
+    )
+
+    # Switch to collapsible TOC with custom title via sarcinator.toml hot-reload
+    toml_path = tmp_path / "sarcinator.toml"
+    toml_text = (
+        toml_path.read_text(encoding="utf-8")
+        .replace("target_toc_collapsible = false", "target_toc_collapsible = true")
+        .replace('target_toc_title = "Contents"', 'target_toc_title = "Scene Index"')
+    )
+    toml_path.write_text(toml_text, encoding="utf-8")
+
+    gw.export_run(scope="goriot")
+    collapsible_md = (tmp_path / "exports" / "target" / "goriot.md").read_text(encoding="utf-8")
+    assert (
+        "<details>\n"
+        "<summary>Scene Index</summary>\n\n"
+        "- [Scene 1 — Taillefer's Rejection & the -rama Dinner](#scene-1--taillefers-rejection--the--rama-dinner)\n"
+        "  - [The Boarding House](#the-boarding-house)\n"
+        "    - [Morning Coffee!](#morning-coffee)\n"
+        "- [Paris & Vauquer](#paris--vauquer)\n"
+        "  - [The Boarding House](#the-boarding-house-1)\n"
+        "  - [The Boarding House](#the-boarding-house-2)\n\n"
+        "</details>\n\n"
+        "---\n\n"
+    ) in collapsible_md
+    ctx = ProjectContext.open(tmp_path)
+    try:
+        assert ctx.config.export.target_toc_collapsible is True
+        assert ctx.config.export.target_toc_title == "Scene Index"
+    finally:
+        ctx.close()
+
+
+

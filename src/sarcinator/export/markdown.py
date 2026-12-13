@@ -26,6 +26,65 @@ def _format_inline_summary(summary: Summary) -> str:
     return f"## {heading}\n\n{body}"
 
 
+def _slugify_gfm(text: str, seen_counts: dict[str, int], seen_slugs: set[str]) -> str:
+    """Generate a GitHub / VS Code heading anchor slug, deduplicating repeats with -1, -2."""
+    chars: list[str] = []
+    for ch in text.strip().lower():
+        if ch.isspace():
+            chars.append("-")
+        elif ch in ("-", "_") or ch.isalnum():
+            chars.append(ch)
+    base = "".join(chars) or "section"
+    n = seen_counts.get(base, 0)
+    slug = base if n == 0 else f"{base}-{n}"
+    while slug in seen_slugs:
+        n += 1
+        slug = f"{base}-{n}"
+    seen_counts[base] = n + 1
+    seen_slugs.add(slug)
+    return slug
+
+
+def _register_inline_headings(
+    rendered_md: str, seen_counts: dict[str, int], seen_slugs: set[str]
+) -> None:
+    """Track ATX headings inside pre-formatted inline summary Markdown for accurate slug dedup."""
+    for raw_line in rendered_md.splitlines():
+        s = raw_line.lstrip()
+        if not s.startswith("#"):
+            continue
+        hashes = len(s) - len(s.lstrip("#"))
+        if 1 <= hashes <= 6 and len(s) > hashes and s[hashes] == " ":
+            title = s[hashes + 1 :].strip().rstrip("#").strip()
+            if title:
+                _slugify_gfm(title, seen_counts, seen_slugs)
+
+
+def _format_toc_block(
+    entries: list[tuple[int, str, str]], *, collapsible: bool, title: str
+) -> list[str]:
+    """Render a nested Markdown Table of Contents from (level, title, slug) tuples."""
+    toc_lines: list[str] = []
+    if collapsible:
+        summary_label = title.strip() or "Contents"
+        toc_lines.append("<details>")
+        toc_lines.append(f"<summary>{summary_label}</summary>")
+        toc_lines.append("")
+    elif title.strip():
+        toc_lines.append(f"## {title.strip()}")
+        toc_lines.append("")
+
+    for level, label, slug in entries:
+        indent = "  " * max(level - 2, 0)
+        escaped = label.replace("[", "\\[").replace("]", "\\]")
+        toc_lines.append(f"{indent}- [{escaped}](#{slug})")
+
+    if collapsible:
+        toc_lines.append("")
+        toc_lines.append("</details>")
+    return toc_lines
+
+
 def render_scope_target_md(
     scope: Scope,
     units: list[Unit],
@@ -39,22 +98,16 @@ def render_scope_target_md(
     section_breaks: bool = False,
     heading_attr: str = "",
     break_flag: str = "",
+    toc: bool = False,
+    toc_collapsible: bool = False,
+    toc_title: str = "Contents",
 ) -> str:
-    """Render target-language reading Markdown for a scope, including optional headings, breaks, links, summaries, labels, and notes."""
+    """Render target-language reading Markdown for a scope, including optional TOC, headings, breaks, links, summaries, labels, and notes."""
     heading = scope.title or scope.slug
-    lines: list[str] = [f"# {heading}", ""]
-    if companion_links:
-        for label, filename in companion_links:
-            lines.append(f"- [{label}](./{filename})")
-        lines.append("")
-    if inline_summaries:
-        for s in inline_summaries:
-            lines.append(_format_inline_summary(s))
-            lines.append("")
-        if units:
-            lines.append("---")
-            lines.append("")
     prev_heading_attr_val: str | None = None
+    prepared_units: list[
+        tuple[Unit, list[tuple[int, str]], str, bool, str, str]
+    ] = []
     for idx, u in enumerate(units):
         u_headings = [
             (lvl, title.strip())
@@ -73,7 +126,61 @@ def render_scope_target_md(
             break_flag and break_flag in u.flags and bool(u.flags[break_flag].value)
         )
         has_section_break = bool(section_breaks and (u_headings or attr_heading))
-        if idx > 0 and (has_flag_break or has_section_break):
+        emit_break = idx > 0 and (has_flag_break or has_section_break)
+        body = u.target_text.strip() if u.target_text.strip() else f"_[Untranslated: {u.id}]_"
+        unit_label = ""
+        if unit_label_attr and unit_label_attr in u.attributes:
+            label = str(u.attributes[unit_label_attr]).strip()
+            if label and not body.startswith(f"[{label}]"):
+                unit_label = label
+        prepared_units.append((u, u_headings, attr_heading, emit_break, unit_label, body))
+
+    has_toc_headings = any(u_h or attr_h for _, u_h, attr_h, _, _, _ in prepared_units)
+    inline_blocks = [_format_inline_summary(s) for s in (inline_summaries or [])]
+
+    toc_entries: list[tuple[int, str, str]] = []
+    if toc and has_toc_headings:
+        seen_counts: dict[str, int] = {}
+        seen_slugs: set[str] = set()
+        _slugify_gfm(heading, seen_counts, seen_slugs)
+        if not toc_collapsible and toc_title.strip():
+            _slugify_gfm(toc_title.strip(), seen_counts, seen_slugs)
+        for block in inline_blocks:
+            _register_inline_headings(block, seen_counts, seen_slugs)
+        for _, u_headings, attr_heading, _, unit_label, _ in prepared_units:
+            for level, title in u_headings:
+                slug = _slugify_gfm(title, seen_counts, seen_slugs)
+                toc_entries.append((level, title, slug))
+            if attr_heading:
+                slug = _slugify_gfm(attr_heading, seen_counts, seen_slugs)
+                toc_entries.append((2, attr_heading, slug))
+            if unit_label:
+                _slugify_gfm(f"[{unit_label}]", seen_counts, seen_slugs)
+
+    lines: list[str] = [f"# {heading}", ""]
+    if companion_links:
+        for label, filename in companion_links:
+            lines.append(f"- [{label}](./{filename})")
+        lines.append("")
+    if toc_entries:
+        lines.extend(
+            _format_toc_block(
+                toc_entries, collapsible=toc_collapsible, title=toc_title
+            )
+        )
+        lines.append("")
+        if not inline_blocks and units:
+            lines.append("---")
+            lines.append("")
+    if inline_blocks:
+        for block in inline_blocks:
+            lines.append(block)
+            lines.append("")
+        if units:
+            lines.append("---")
+            lines.append("")
+    for u, u_headings, attr_heading, emit_break, unit_label, body in prepared_units:
+        if emit_break:
             lines.append("---")
             lines.append("")
         for level, title in u_headings:
@@ -82,12 +189,9 @@ def render_scope_target_md(
         if attr_heading:
             lines.append(f"## {attr_heading}")
             lines.append("")
-        body = u.target_text.strip() if u.target_text.strip() else f"_[Untranslated: {u.id}]_"
-        if unit_label_attr and unit_label_attr in u.attributes:
-            label = str(u.attributes[unit_label_attr]).strip()
-            if label and not body.startswith(f"[{label}]"):
-                lines.append(f"### [{label}]")
-                lines.append("")
+        if unit_label:
+            lines.append(f"### [{unit_label}]")
+            lines.append("")
         lines.append(body)
         note_lines: list[str] = []
         if include_notes and u.notes.strip():

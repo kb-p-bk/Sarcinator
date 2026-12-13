@@ -192,6 +192,9 @@ class ExportProjector:
                         section_breaks=self.ctx.config.export.target_section_breaks,
                         heading_attr=self.ctx.config.export.target_heading_attr,
                         break_flag=self.ctx.config.export.target_break_flag,
+                        toc=self.ctx.config.export.target_toc,
+                        toc_collapsible=self.ctx.config.export.target_toc_collapsible,
+                        toc_title=self.ctx.config.export.target_toc_title,
                     ),
                 )
             )

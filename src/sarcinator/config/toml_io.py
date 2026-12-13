@@ -57,6 +57,9 @@ def dump_config_toml(config: ProjectConfig) -> str:
         f"target_section_breaks = {'true' if config.export.target_section_breaks else 'false'}",
         f"target_heading_attr = {_toml_str(config.export.target_heading_attr)}",
         f"target_break_flag = {_toml_str(config.export.target_break_flag)}",
+        f"target_toc = {'true' if config.export.target_toc else 'false'}",
+        f"target_toc_collapsible = {'true' if config.export.target_toc_collapsible else 'false'}",
+        f"target_toc_title = {_toml_str(config.export.target_toc_title)}",
         "",
         "[roles]",
     ]
@@ -122,6 +125,9 @@ def load_config(project_root: Path | str) -> ProjectConfig:
         target_section_breaks=bool(exp_raw.get("target_section_breaks", False)),
         target_heading_attr=str(exp_raw.get("target_heading_attr", "")),
         target_break_flag=str(exp_raw.get("target_break_flag", "")),
+        target_toc=bool(exp_raw.get("target_toc", False)),
+        target_toc_collapsible=bool(exp_raw.get("target_toc_collapsible", False)),
+        target_toc_title=str(exp_raw.get("target_toc_title", "Contents")),
     )
 
     roles_raw = raw.get("roles", {})

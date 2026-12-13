@@ -84,6 +84,9 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         target_section_breaks: bool = False,
         target_heading_attr: str = "",
         target_break_flag: str = "",
+        target_toc: bool = False,
+        target_toc_collapsible: bool = False,
+        target_toc_title: str = "Contents",
         flags: list[str | dict[str, Any]] | None = None,
         attributes: list[str | dict[str, Any]] | None = None,
         overwrite: bool = False,
@@ -106,6 +109,9 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             target_section_breaks=target_section_breaks,
             target_heading_attr=target_heading_attr,
             target_break_flag=target_break_flag,
+            target_toc=target_toc,
+            target_toc_collapsible=target_toc_collapsible,
+            target_toc_title=target_toc_title,
             flags=flags,  # type: ignore[arg-type]
             attributes=attributes,  # type: ignore[arg-type]
             overwrite=overwrite,
@@ -648,7 +654,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         ("unit.recent_revisions", "unit_recent_revisions", "List the most recent revisions across the project or a scope (for out-of-order edit tracking).", unit_recent_revisions),
         ("unit.revert", "unit_revert", "Undo a revision (mode='undo', restores old_value from before revision_id) or restore a revision snapshot (mode='restore', restores new_value).", unit_revert),
         ("session.resume", "session_resume", "One-call session bootstrap: returns counts, summaries, optional recent activity (include_recent), flagged units (include_flagged; attention_flags=null matches any non-terminal flag outside translated/reviewed/locked), next_unit window (include_next_window), and matched terms. With compact=True, flagged_units omits source_text/target_text/notes ({id, seq, status, flags, attributes}).", session_resume),
-        ("summary.put", "summary_put", "Create or update a summary (kinds: 'recap', 'lookahead', 'style', 'handoff', 'plot_thread', 'introduction', 'translator_approach', or custom). Configure [export].target_summary_kinds to export companion .md files, inline_target_summary_kinds / target_summary_links to embed or link them at the top of exports/target/<scope>.md, or target_section_heading_kinds (plus target_section_breaks) to inject ##/### headings and --- breaks directly above a summary's start_unit_id.", summary_put),
+        ("summary.put", "summary_put", "Create or update a summary (kinds: 'recap', 'lookahead', 'style', 'handoff', 'plot_thread', 'introduction', 'translator_approach', or custom). Configure [export].target_summary_kinds to export companion .md files, inline_target_summary_kinds / target_summary_links to embed or link them at the top of exports/target/<scope>.md, or target_section_heading_kinds (plus target_section_breaks / target_toc / target_toc_collapsible) to inject ##/### headings, --- breaks, and a nested Table of Contents.", summary_put),
         ("summary.get", "summary_get", "Fetch a summary by ID.", summary_get),
         ("summary.list", "summary_list", "List summaries filtered by scope or kind.", summary_list),
         ("summary.delete", "summary_delete", "Delete a summary by ID.", summary_delete),

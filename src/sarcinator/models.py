@@ -105,6 +105,9 @@ class ExportConfig:
     target_section_breaks: bool = False
     target_heading_attr: str = ""
     target_break_flag: str = ""
+    target_toc: bool = False
+    target_toc_collapsible: bool = False
+    target_toc_title: str = "Contents"
 
 
 @dataclass(slots=True)
