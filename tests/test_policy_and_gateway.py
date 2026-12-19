@@ -374,6 +374,92 @@ def test_batch_put_compact_pagination_and_nonterminal_resume(tmp_path: Path, mon
     tr.unit_put_batch([{"unit_id": "brutus.u0001", "notes": None, "status": None}])
     assert admin.unit_get("brutus.u0001")["notes"] == "Checked"
 
+    # search_units pagination, compact, return_fields, max_text_chars, and max_chars budget
+    long_gw_root = tmp_path / "large_scope"
+    long_gw = WorkbenchGateway(None, role="admin")
+    long_gw.project_init(str(long_gw_root), source_lang="en", target_lang="fr")
+    long_gw.unit_import(
+        {
+            "scope": {"slug": "big", "title": "Big Chapter", "seq": 1},
+            "units": [
+                {
+                    "seq": i,
+                    "source_text": f"orator passage {i}: " + ("word " * 80),
+                    "target_text": f"discours {i}: " + ("mot " * 80),
+                    "status": "translated",
+                }
+                for i in range(1, 7)
+            ],
+        }
+    )
+
+    s_page1 = long_gw.search_units(
+        "orator",
+        fields=["source"],
+        return_fields=["id", "seq", "source_text"],
+        compact=True,
+        paginated=True,
+        max_text_chars=24,
+        limit=2,
+        offset=0,
+    )
+    assert s_page1["total_matching"] == 6
+    assert s_page1["returned"] == 2
+    assert s_page1["has_more"] is True
+    assert s_page1["next_offset"] == 2
+    assert s_page1["items"][0]["id"] == "big.u0001"
+    assert s_page1["items"][0]["source_text"].endswith("...")
+    assert len(s_page1["items"][0]["source_text"]) == 24
+    assert "target_text" not in s_page1["items"][0]
+
+    s_page2 = long_gw.search_units(
+        "orator",
+        fields=["source"],
+        return_fields=["id", "seq"],
+        compact=True,
+        paginated=True,
+        limit=4,
+        offset=s_page1["next_offset"],
+    )
+    assert s_page2["returned"] == 4
+    assert s_page2["has_more"] is False
+    assert "next_offset" not in s_page2
+    assert [x["id"] for x in s_page2["items"]] == [
+        "big.u0003",
+        "big.u0004",
+        "big.u0005",
+        "big.u0006",
+    ]
+
+    # Budget-capped unit_list stops before exceeding max_chars and sets next_offset + truncated_by_budget
+    budget_page1 = long_gw.unit_list(
+        scope="big", compact=True, paginated=True, limit=100, offset=0, max_chars=2200
+    )
+    assert 1 <= budget_page1["returned"] < 6
+    assert budget_page1["total_matching"] == 6
+    assert budget_page1["has_more"] is True
+    assert budget_page1["truncated_by_budget"] is True
+    assert budget_page1["next_offset"] == budget_page1["returned"]
+
+    budget_page2 = long_gw.unit_list(
+        scope="big",
+        compact=True,
+        paginated=True,
+        limit=100,
+        offset=budget_page1["next_offset"],
+        max_chars=2200,
+    )
+    assert budget_page2["items"][0]["seq"] == budget_page1["returned"] + 1
+
+    # Even if a single unit alone exceeds max_chars, at least 1 unit is returned so pagination never stalls
+    single_oversized = long_gw.unit_list(
+        scope="big", compact=True, paginated=True, limit=10, offset=0, max_chars=50
+    )
+    assert single_oversized["returned"] == 1
+    assert single_oversized["has_more"] is True
+    assert single_oversized["next_offset"] == 1
+    assert single_oversized["truncated_by_budget"] is True
+
 
 def test_dynamic_project_init_open_ingest_text_and_root_guardrail(tmp_path: Path) -> None:
     from sarcinator.errors import ProjectNotFoundError, ValidationError

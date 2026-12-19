@@ -13,6 +13,7 @@ from sqlalchemy import (
     Connection,
     Table,
     bindparam,
+    func,
     literal_column,
     or_,
     select,
@@ -124,7 +125,7 @@ def _build_match_clauses(
     return clauses
 
 
-def search_units(
+def _prepare_unit_search_clauses(
     conn: Connection,
     query: str,
     *,
@@ -135,9 +136,7 @@ def search_units(
     status: str | None = None,
     attr_filters: dict[str, Any] | None = None,
     include_target: bool = True,
-    limit: int = 25,
-) -> list[Unit]:
-    """Search translation units across source, target, and/or notes with optional filters."""
+) -> list[ColumnElement[bool]]:
     resolved_cols: list[Column[Any]] = []
     seen_names: set[str] = set()
     for f in fields:
@@ -168,13 +167,79 @@ def search_units(
         status=status,
         attr_filters=attr_filters,
     )
+    return [*match_clauses, *filter_clauses]
+
+
+def count_search_units(
+    conn: Connection,
+    query: str,
+    *,
+    fields: tuple[str, ...] | list[str] = ("source", "target", "notes"),
+    scope: str | None = None,
+    flag: str | None = None,
+    without_flag: str | None = None,
+    status: str | None = None,
+    attr_filters: dict[str, Any] | None = None,
+    include_target: bool = True,
+) -> int:
+    """Count translation units matching a search query and filters."""
+    clauses = _prepare_unit_search_clauses(
+        conn,
+        query,
+        fields=fields,
+        scope=scope,
+        flag=flag,
+        without_flag=without_flag,
+        status=status,
+        attr_filters=attr_filters,
+        include_target=include_target,
+    )
+    stmt = (
+        select(func.count())
+        .select_from(units)
+        .join(scopes, scopes.c.id == units.c.scope_id)
+        .where(*clauses)
+    )
+    return int(conn.execute(stmt).scalar_one())
+
+
+def search_units(
+    conn: Connection,
+    query: str,
+    *,
+    fields: tuple[str, ...] | list[str] = ("source", "target", "notes"),
+    scope: str | None = None,
+    flag: str | None = None,
+    without_flag: str | None = None,
+    status: str | None = None,
+    attr_filters: dict[str, Any] | None = None,
+    include_target: bool = True,
+    limit: int = 25,
+    offset: int = 0,
+) -> list[Unit]:
+    """Search translation units across source, target, and/or notes with optional filters and pagination."""
+    if int(limit) < 0 or int(offset) < 0:
+        raise ValidationError("limit and offset must be >= 0")
+
+    clauses = _prepare_unit_search_clauses(
+        conn,
+        query,
+        fields=fields,
+        scope=scope,
+        flag=flag,
+        without_flag=without_flag,
+        status=status,
+        attr_filters=attr_filters,
+        include_target=include_target,
+    )
 
     stmt = (
         select(units)
         .join(scopes, scopes.c.id == units.c.scope_id)
-        .where(*match_clauses, *filter_clauses)
+        .where(*clauses)
         .order_by(scopes.c.seq.asc(), units.c.seq.asc(), units.c.id.asc())
         .limit(int(limit))
+        .offset(int(offset))
     )
     rows = conn.execute(stmt).mappings().fetchall()
     return hydrate_units(conn, rows, include_target=include_target)

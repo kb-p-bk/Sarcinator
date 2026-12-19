@@ -218,6 +218,23 @@ def test_mcp_server_role_filtered_tools_and_execution(tmp_path: Path) -> None:
             "has_more": False,
         }
 
+        search_res = await admin_srv.call_tool(
+            "search_units",
+            {
+                "query": "勇者",
+                "compact": True,
+                "return_fields": ["id", "seq", "source_text"],
+                "max_text_chars": 10,
+                "limit": 1,
+                "offset": 0,
+            },
+        )
+        assert not search_res.is_error
+        search_payload = json.loads(search_res.content[0].text)
+        assert search_payload["returned"] == 1
+        assert search_payload["total_matching"] >= 1
+        assert search_payload["items"][0]["id"] == "ch01.u0001"
+
         await admin_srv.call_tool("term_put", {"source_term": "勇者", "target_term": "Hero"})
         terms_res = await admin_srv.call_tool("term_list", {"compact": True})
         assert not terms_res.is_error

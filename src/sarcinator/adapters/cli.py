@@ -239,6 +239,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ul.add_argument("--compact", action="store_true")
     p_ul.add_argument("--paginated", action="store_true")
     p_ul.add_argument("--field", action="append", help="Project specific unit fields (repeatable or comma-separated)")
+    p_ul.add_argument("--max-chars", type=int, default=None, help="Cap total serialized JSON response chars (stops cleanly before budget)")
+    p_ul.add_argument("--max-text-chars", type=int, default=None, help="Truncate source_text/target_text/notes previews to N chars")
 
     p_up = sub_unit.add_parser("put")
     p_up.add_argument("unit_id")
@@ -409,6 +411,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_su.add_argument("--status", default=None)
     p_su.add_argument("--attr", action="append")
     p_su.add_argument("--limit", type=int, default=25)
+    p_su.add_argument("--offset", type=int, default=0)
+    p_su.add_argument("--compact", action="store_true")
+    p_su.add_argument("--paginated", action="store_true")
+    p_su.add_argument("--return-field", action="append", help="Project specific unit fields on search hits (repeatable or comma-separated)")
+    p_su.add_argument("--max-chars", type=int, default=None, help="Cap total serialized JSON response chars")
+    p_su.add_argument("--max-text-chars", type=int, default=None, help="Truncate source_text/target_text/notes snippets to N chars")
 
     p_sg2 = sub_srch.add_parser("glossary")
     p_sg2.add_argument("query")
@@ -713,6 +721,8 @@ def _dispatch(args: argparse.Namespace) -> Any:
                 compact=args.compact,
                 paginated=args.paginated,
                 fields=fields_arg,
+                max_chars=args.max_chars,
+                max_text_chars=args.max_text_chars,
             )
         if args.subcommand == "put":
             return gw.unit_put(
@@ -850,15 +860,26 @@ def _dispatch(args: argparse.Namespace) -> Any:
 
     if args.command == "search":
         if args.subcommand == "units":
+            return_fields_arg = (
+                [f.strip() for v in args.return_field for f in v.split(",") if f.strip()]
+                if args.return_field
+                else None
+            )
             return gw.search_units(
                 args.query,
                 fields=args.field or ("source", "target", "notes"),
+                return_fields=return_fields_arg,
                 scope=args.scope,
                 flag=args.flag,
                 without_flag=args.without_flag,
                 status=args.status,
                 attr_filters=_parse_kv(args.attr) or None,
                 limit=args.limit,
+                offset=args.offset,
+                compact=args.compact,
+                paginated=args.paginated,
+                max_chars=args.max_chars,
+                max_text_chars=args.max_text_chars,
             )
         if args.subcommand == "glossary":
             return gw.search_glossary(

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import fields, is_dataclass
+import json
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from sarcinator.models import AttrDefinition, FlagDefinition
 from sarcinator.policy import RolePolicy
 from sarcinator.services import (
     add_entity_state,
+    count_search_units,
     count_units,
     define_attr,
     define_flag,
@@ -128,6 +130,81 @@ def _project_unit_fields(u_plain: dict[str, Any], fields: list[str] | None) -> d
     if not fields:
         return u_plain
     return {k: u_plain[k] for k in fields if k in u_plain}
+
+
+def _truncate_unit_text(u_plain: dict[str, Any], max_text_chars: int | None) -> dict[str, Any]:
+    if max_text_chars is None or int(max_text_chars) <= 0:
+        return u_plain
+    limit = int(max_text_chars)
+    out = dict(u_plain)
+    for key in ("source_text", "target_text", "notes"):
+        val = out.get(key)
+        if isinstance(val, str) and len(val) > limit:
+            suffix = "..." if limit > 3 else ""
+            out[key] = val[: limit - len(suffix)] + suffix
+    return out
+
+
+def _apply_unit_budget(
+    items: list[dict[str, Any]],
+    *,
+    max_chars: int | None,
+    compact: bool,
+) -> tuple[list[dict[str, Any]], bool]:
+    if not items or max_chars is None or int(max_chars) <= 0:
+        return items, False
+    budget = int(max_chars)
+    used = 120  # Reserve room for pagination wrapper JSON keys
+    kept: list[dict[str, Any]] = []
+    dumps_kwargs: dict[str, Any] = {"separators": (",", ":")} if compact else {"indent": 2}
+    for item in items:
+        item_len = len(json.dumps(item, ensure_ascii=False, **dumps_kwargs)) + (1 if kept else 0)
+        if kept and used + item_len > budget:
+            return kept, True
+        kept.append(item)
+        used += item_len
+    return kept, False
+
+
+def _shape_and_paginate_units(
+    units_raw: list[Any],
+    *,
+    compact: bool,
+    fields: list[str] | None,
+    max_text_chars: int | None,
+    max_chars: int | None,
+    paginated: bool,
+    limit: int,
+    offset: int,
+    total_fn: Any,
+) -> list[dict[str, Any]] | dict[str, Any]:
+    units_out = to_plain(units_raw)
+    if compact:
+        units_out = [_compact_unit(u) for u in units_out]
+    if max_text_chars is not None and int(max_text_chars) > 0:
+        units_out = [_truncate_unit_text(u, int(max_text_chars)) for u in units_out]
+    if fields:
+        units_out = [_project_unit_fields(u, fields) for u in units_out]
+    units_out, truncated_by_budget = _apply_unit_budget(
+        units_out, max_chars=max_chars, compact=compact
+    )
+    if not paginated:
+        return units_out
+    total = int(total_fn())
+    has_more = (int(offset) + len(units_out)) < total
+    payload: dict[str, Any] = {
+        "items": units_out,
+        "returned": len(units_out),
+        "total_matching": total,
+        "limit": int(limit),
+        "offset": int(offset),
+        "has_more": has_more,
+    }
+    if has_more:
+        payload["next_offset"] = int(offset) + len(units_out)
+    if truncated_by_budget:
+        payload["truncated_by_budget"] = True
+    return payload
 
 
 def _compact_term(t_plain: dict[str, Any]) -> dict[str, Any]:
@@ -754,33 +831,12 @@ class WorkbenchGateway:
         compact: bool = False,
         paginated: bool = False,
         fields: list[str] | None = None,
+        max_chars: int | None = None,
+        max_text_chars: int | None = None,
     ) -> list[dict[str, Any]] | dict[str, Any]:
         self.policy.require_tool("unit.list")
         with self._conn() as conn:
-            units_out = to_plain(
-                list_units(
-                    conn,
-                    scope=scope,
-                    flag=flag,
-                    flags_any=flags_any,
-                    without_flag=without_flag,
-                    status=status,
-                    attr_filters=attr_filters,
-                    seq_min=seq_min,
-                    seq_max=seq_max,
-                    order_by=order_by,
-                    limit=limit,
-                    offset=offset,
-                    include_target=self.policy.can_read_target(),
-                )
-            )
-            if compact:
-                units_out = [_compact_unit(u) for u in units_out]
-            if fields:
-                units_out = [_project_unit_fields(u, fields) for u in units_out]
-            if not paginated:
-                return units_out
-            total = count_units(
+            raw_units = list_units(
                 conn,
                 scope=scope,
                 flag=flag,
@@ -790,15 +846,32 @@ class WorkbenchGateway:
                 attr_filters=attr_filters,
                 seq_min=seq_min,
                 seq_max=seq_max,
+                order_by=order_by,
+                limit=limit,
+                offset=offset,
+                include_target=self.policy.can_read_target(),
             )
-            return {
-                "items": units_out,
-                "returned": len(units_out),
-                "total_matching": total,
-                "limit": int(limit),
-                "offset": int(offset),
-                "has_more": (int(offset) + len(units_out)) < total,
-            }
+            return _shape_and_paginate_units(
+                raw_units,
+                compact=compact,
+                fields=fields,
+                max_text_chars=max_text_chars,
+                max_chars=max_chars,
+                paginated=paginated,
+                limit=limit,
+                offset=offset,
+                total_fn=lambda: count_units(
+                    conn,
+                    scope=scope,
+                    flag=flag,
+                    flags_any=flags_any,
+                    without_flag=without_flag,
+                    status=status,
+                    attr_filters=attr_filters,
+                    seq_min=seq_min,
+                    seq_max=seq_max,
+                ),
+            )
 
     def unit_put(
         self,
@@ -1430,17 +1503,45 @@ class WorkbenchGateway:
         query: str,
         *,
         fields: tuple[str, ...] | list[str] = ("source", "target", "notes"),
+        return_fields: list[str] | None = None,
         scope: str | None = None,
         flag: str | None = None,
         without_flag: str | None = None,
         status: str | None = None,
         attr_filters: dict[str, Any] | None = None,
         limit: int = 25,
-    ) -> list[dict[str, Any]]:
+        offset: int = 0,
+        compact: bool = False,
+        paginated: bool = False,
+        max_chars: int | None = None,
+        max_text_chars: int | None = None,
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         self.policy.require_tool("search.units")
+        can_target = self.policy.can_read_target()
         with self._conn() as conn:
-            return to_plain(
-                search_units(
+            raw_hits = search_units(
+                conn,
+                query,
+                fields=fields,
+                scope=scope,
+                flag=flag,
+                without_flag=without_flag,
+                status=status,
+                attr_filters=attr_filters,
+                include_target=can_target,
+                limit=limit,
+                offset=offset,
+            )
+            return _shape_and_paginate_units(
+                raw_hits,
+                compact=compact,
+                fields=return_fields,
+                max_text_chars=max_text_chars,
+                max_chars=max_chars,
+                paginated=paginated,
+                limit=limit,
+                offset=offset,
+                total_fn=lambda: count_search_units(
                     conn,
                     query,
                     fields=fields,
@@ -1449,9 +1550,8 @@ class WorkbenchGateway:
                     without_flag=without_flag,
                     status=status,
                     attr_filters=attr_filters,
-                    include_target=self.policy.can_read_target(),
-                    limit=limit,
-                )
+                    include_target=can_target,
+                ),
             )
 
     def search_glossary(

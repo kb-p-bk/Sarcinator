@@ -283,6 +283,8 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         compact: bool = False,
         paginated: bool = True,
         fields: list[str] | None = None,
+        max_chars: int | None = 20000,
+        max_text_chars: int | None = None,
     ) -> list[dict[str, Any]] | dict[str, Any]:
         return gw.unit_list(
             scope=scope,
@@ -299,6 +301,8 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             compact=compact,
             paginated=paginated,
             fields=fields,
+            max_chars=max_chars,
+            max_text_chars=max_text_chars,
         )
 
     def unit_put(
@@ -581,22 +585,34 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
     def search_units(
         query: str,
         fields: list[str] | None = None,
+        return_fields: list[str] | None = None,
         scope: str | None = None,
         flag: str | None = None,
         without_flag: str | None = None,
         status: str | None = None,
         attr_filters: dict[str, Any] | None = None,
         limit: int = 25,
-    ) -> list[dict[str, Any]]:
+        offset: int = 0,
+        compact: bool = False,
+        paginated: bool = True,
+        max_chars: int | None = 20000,
+        max_text_chars: int | None = None,
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         return gw.search_units(
             query,
             fields=fields or ("source", "target", "notes"),
+            return_fields=return_fields,
             scope=scope,
             flag=flag,
             without_flag=without_flag,
             status=status,
             attr_filters=attr_filters,
             limit=limit,
+            offset=offset,
+            compact=compact,
+            paginated=paginated,
+            max_chars=max_chars,
+            max_text_chars=max_text_chars,
         )
 
     def search_glossary(
@@ -645,7 +661,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         ("unit.get", "unit_get", "Fetch a single unit by ID.", unit_get),
         ("unit.window", "unit_window", "Fetch a sliding context window around a unit (supports compact=True and fields=[...] projection).", unit_window),
         ("unit.next", "unit_next", "Find the next unit matching status, flag, or attribute filters.", unit_next),
-        ("unit.list", "unit_list", "List units matching scope, flag/flags_any, status, or attribute filters (supports compact=True, fields=[...] projection, and paginated=True returning {items, returned, total_matching, has_more}; paginate large sweeps e.g. limit=20 with offset).", unit_list),
+        ("unit.list", "unit_list", "List units matching scope, flag/flags_any, status, or attribute filters (supports compact=True, fields=[...] projection, max_text_chars truncation, max_chars=20000 output budget auto-capping page size with next_offset/truncated_by_budget, and paginated=True returning {items, returned, total_matching, has_more, next_offset?}).", unit_list),
         ("unit.put", "unit_put", "Write or update unit translation, notes, status, flags, or attributes (supports compact=True to return {id, seq, status, flags}).", unit_put),
         ("unit.put_batch", "unit_put_batch", "Apply multiple unit updates ({unit_id, target_text?, notes?, status?, set_flags?, clear_flags?, attributes?, reason?}) in one transaction with a single export.", unit_put_batch),
         ("unit.flag", "unit_flag", "Set or clear flags on one or more units.", unit_flag),
@@ -669,7 +685,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         ("term.list", "term_list", "List glossary terms (supports compact=True and paginated=True returning {items, returned, has_more}).", term_list),
         ("term.lock", "term_lock", "Lock or unlock a canonical glossary term.", term_lock),
         ("term.scan", "term_scan", "Scan raw text or a unit window for matching glossary terms and entities (CJK substring, spaced-script word boundaries, and '*' / 're:' inflection patterns; pass compact=True to drop term aliases/timestamps and flatten matched entries).", term_scan),
-        ("search.units", "search_units", "Search units across source, target, and notes (CJK + Latin).", search_units),
+        ("search.units", "search_units", "Search units across source, target, and notes (CJK + Latin) with offset pagination (paginated=True returning {items, returned, total_matching, has_more, next_offset?}), compact=True, return_fields=[...] projection, max_text_chars snippet truncation, and max_chars=20000 output budget.", search_units),
         ("search.glossary", "search_glossary", "Search glossary terms, aliases, and notes.", search_glossary),
         ("search.summaries", "search_summaries", "Search summaries and look-ahead notes.", search_summaries),
         ("export.run", "export_run", "Materialize SQLite state into Markdown and JSON exports.", export_run),

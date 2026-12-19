@@ -24,7 +24,7 @@ sarcinator --project <dir> --role <role> --json resume --scope ch01 --compact [-
 sarcinator --project <dir> --role <role> --json info
 sarcinator --project <dir> --json unit next --without-flag translated
 sarcinator --project <dir> --json unit window ch01.u0005 --before 5 --after 3 --compact --field id,target_text
-sarcinator --project <dir> --json unit list --flag needs_revisit --compact --paginated --limit 20 --offset 0
+sarcinator --project <dir> --json unit list --flag needs_revisit --compact --paginated --limit 20 --offset 0 --max-chars 20000 --max-text-chars 160
 sarcinator --project <dir> --json unit list --order-by updated_at_desc --limit 10 --compact
 sarcinator --project <dir> --json unit recent-revisions --limit 10
 sarcinator --project <dir> --json unit put ch01.u0005 --target "..." --flag translated --flag needs_revisit --compact
@@ -33,7 +33,7 @@ sarcinator --project <dir> --json term put-batch --file ./batch_terms.json     #
 sarcinator --project <dir> --json unit flag ch01.u0005 --clear needs_revisit --set reviewed
 sarcinator --project <dir> --json term scan --unit ch01.u0005 --before 2 --after 2 --compact
 sarcinator --project <dir> --json term scan --text "raw CJK or Latin passage"
-sarcinator --project <dir> --json search units "query" --field source --field target
+sarcinator --project <dir> --json search units "query" --field source --field target --compact --paginated --limit 10 --offset 0 --max-text-chars 160
 sarcinator --project <dir> --json summary put --kind handoff --scope ch01 --title "Handoff" --content "..."
 sarcinator --project <dir> --json summary put --kind lookahead --scope ch02 --title "Ch 2" --content "..."
 sarcinator --project <dir> --json export --all

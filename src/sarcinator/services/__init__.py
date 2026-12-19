@@ -34,6 +34,7 @@ from sarcinator.services.memory import (
 from sarcinator.services.search import (
     EmbeddingProvider,
     cosine_similarity,
+    count_search_units,
     index_embeddings,
     search_glossary,
     search_semantic,
@@ -59,6 +60,7 @@ __all__ = [
     "EmbeddingProvider",
     "add_entity_state",
     "cosine_similarity",
+    "count_search_units",
     "count_units",
     "define_attr",
     "define_flag",

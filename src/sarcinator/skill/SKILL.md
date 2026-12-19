@@ -41,7 +41,7 @@ See [cli_and_tools.md](./references/cli_and_tools.md) for the complete tool and 
    - Multi-unit / multi-term batches: `unit_put_batch(updates=[...])` and `term_put_batch(terms=[...])` execute all non-empty updates in one transaction and trigger a single `on_write` export.
    - Set `set_flags=["translated"]` once translated.
    - Add attention flags such as `needs_revisit`, `uncertain_term`, `honorific_check`, `style_polish`, `continuity_check`, `source_typo`, or custom flags (with optional `{"flag_name": {"note": "..."}}`) whenever something needs a second pass.
-   - For large lists (e.g. a 70-unit notes pass), pass `compact=True` (which also minifies JSON output), optional `fields=[...]` (e.g. `["id", "seq", "target_text", "attributes"]`), and paginate in small batches (`limit=20` or `limit=10`, with `offset=0, 20, 40, ...`) using `has_more` / `total_matching` so tool responses stay inline.
+   - For large scopes or sweeps (e.g. `unit_list` or `search_units`), pass `compact=True` (minified JSON without timestamps/expanded flag metadata), optional `fields=[...]` / `return_fields=[...]` (e.g. `["id", "seq", "target_text", "attributes"]`), optional `max_text_chars=160` for snippet previews, and paginate via `offset` / `next_offset`. In MCP mode, `unit_list` and `search_units` default to `paginated=True` and `max_chars=20000`, automatically capping a page before exceeding output limits and returning `has_more`, `next_offset`, and `truncated_by_budget=True` when more pages remain.
 
 ### 3. Editorial Review & Locking (`editor` or `admin`)
 - Query flagged items: `unit_list(flag="needs_revisit")` or `unit_list(status="draft")`.
