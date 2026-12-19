@@ -2,7 +2,48 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from sarcinator.models import Entity, EntityState, GlossaryTerm, Scope, Summary, Unit
+
+
+def _format_analysis_lines(
+    analysis: dict[str, Any], ordered_fields: list[str] | None = None
+) -> list[str]:
+    """Format structured unit analysis facets as readable Markdown bullet lines."""
+    if not analysis:
+        return []
+    ordered_keys: list[str] = []
+    for k in ordered_fields or []:
+        if k in analysis and k not in ordered_keys:
+            ordered_keys.append(k)
+    for k in analysis:
+        if k not in ordered_keys:
+            ordered_keys.append(k)
+
+    out: list[str] = []
+    for k in ordered_keys:
+        val = analysis[k]
+        if isinstance(val, dict):
+            out.append(f"- **{k}:**")
+            for sub_k, sub_v in val.items():
+                out.append(f"  - **{sub_k}:** {sub_v}")
+        elif isinstance(val, list):
+            if all(not isinstance(item, (dict, list)) for item in val):
+                out.append(f"- **{k}:** {', '.join(str(item) for item in val)}")
+            else:
+                out.append(f"- **{k}:**")
+                for item in val:
+                    out.append(f"  - {item}")
+        else:
+            text_val = str(val).strip()
+            if "\n" in text_val:
+                out.append(f"- **{k}:**")
+                for ln in text_val.splitlines():
+                    out.append(f"  {ln}" if ln.strip() else "")
+            else:
+                out.append(f"- **{k}:** {text_val}")
+    return out
 
 
 def _collect_flag_note_lines(u: Unit) -> list[str]:
@@ -91,6 +132,9 @@ def render_scope_target_md(
     *,
     include_notes: bool = False,
     include_flag_notes: bool = False,
+    include_analysis: bool = False,
+    analysis_fields: list[str] | None = None,
+    placeholder_label: str = "Untranslated",
     unit_label_attr: str = "",
     companion_links: list[tuple[str, str]] | None = None,
     inline_summaries: list[Summary] | None = None,
@@ -102,7 +146,7 @@ def render_scope_target_md(
     toc_collapsible: bool = False,
     toc_title: str = "Contents",
 ) -> str:
-    """Render target-language reading Markdown for a scope, including optional TOC, headings, breaks, links, summaries, labels, and notes."""
+    """Render target-language reading Markdown for a scope, including optional TOC, headings, breaks, links, summaries, labels, notes, and analysis."""
     heading = scope.title or scope.slug
     prev_heading_attr_val: str | None = None
     prepared_units: list[
@@ -127,7 +171,12 @@ def render_scope_target_md(
         )
         has_section_break = bool(section_breaks and (u_headings or attr_heading))
         emit_break = idx > 0 and (has_flag_break or has_section_break)
-        body = u.target_text.strip() if u.target_text.strip() else f"_[Untranslated: {u.id}]_"
+        if u.target_text.strip():
+            body = u.target_text.strip()
+        elif include_analysis and u.analysis:
+            body = ""
+        else:
+            body = f"_[{placeholder_label}: {u.id}]_"
         unit_label = ""
         if unit_label_attr and unit_label_attr in u.attributes:
             label = str(u.attributes[unit_label_attr]).strip()
@@ -192,10 +241,17 @@ def render_scope_target_md(
         if unit_label:
             lines.append(f"### [{unit_label}]")
             lines.append("")
-        lines.append(body)
+        if body:
+            lines.append(body)
         note_lines: list[str] = []
         if include_notes and u.notes.strip():
             note_lines.extend(u.notes.strip().splitlines())
+        if include_analysis and u.analysis:
+            analysis_lines = _format_analysis_lines(u.analysis, analysis_fields)
+            if analysis_lines:
+                if note_lines:
+                    note_lines.append("")
+                note_lines.extend(analysis_lines)
         if include_flag_notes:
             flag_lines = _collect_flag_note_lines(u)
             if flag_lines:
@@ -203,7 +259,8 @@ def render_scope_target_md(
                     note_lines.append("")
                 note_lines.extend(flag_lines)
         if note_lines:
-            lines.append("")
+            if body:
+                lines.append("")
             for note_line in note_lines:
                 lines.append(f"> {note_line}" if note_line.strip() else ">")
         lines.append("")
@@ -211,9 +268,14 @@ def render_scope_target_md(
 
 
 def render_scope_bilingual_md(
-    scope: Scope, units: list[Unit], *, include_flag_notes: bool = False
+    scope: Scope,
+    units: list[Unit],
+    *,
+    include_flag_notes: bool = False,
+    target_label: str = "Target",
+    analysis_fields: list[str] | None = None,
 ) -> str:
-    """Render aligned bilingual Markdown including status, flags, attributes, and notes."""
+    """Render aligned parallel Markdown including status, flags, attributes, notes, and structured analysis."""
     heading = scope.title or scope.slug
     lines: list[str] = [f"# {heading} (`{scope.slug}`)", ""]
     if scope.attributes:
@@ -238,9 +300,16 @@ def render_scope_bilingual_md(
         lines.append("**Source:**")
         lines.append(u.source_text)
         lines.append("")
-        lines.append("**Target:**")
+        lines.append(f"**{target_label}:**")
         lines.append(u.target_text if u.target_text.strip() else "_(empty)_")
         lines.append("")
+        if u.analysis:
+            analysis_lines = _format_analysis_lines(u.analysis, analysis_fields)
+            if analysis_lines:
+                lines.append("**Analysis:**")
+                lines.append("")
+                lines.extend(analysis_lines)
+                lines.append("")
         if u.notes.strip():
             note_body = u.notes.strip()
             is_block = "\n" in note_body or note_body.lstrip().startswith(

@@ -13,11 +13,26 @@ def normalize_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def split_paragraphs(text: str) -> list[str]:
-    """Split text on blank lines into non-empty trimmed paragraphs."""
-    normalized = normalize_newlines(text)
-    blocks = re.split(r"\n\s*\n+", normalized.strip())
-    return [b.strip() for b in blocks if b.strip()]
+VALID_PARAGRAPH_BREAKS = ("auto", "double", "single")
+
+
+def split_paragraphs(text: str, *, paragraph_break: str = "auto") -> list[str]:
+    """Split text into non-empty trimmed paragraphs (`auto`, `double`, or `single` newline)."""
+    if paragraph_break not in VALID_PARAGRAPH_BREAKS:
+        raise ValidationError(
+            f"Invalid paragraph_break={paragraph_break!r}; expected one of {VALID_PARAGRAPH_BREAKS}"
+        )
+    normalized = normalize_newlines(text).strip()
+    if not normalized:
+        return []
+    if paragraph_break == "single":
+        return [ln.strip() for ln in normalized.split("\n") if ln.strip()]
+    blocks = [b.strip() for b in re.split(r"\n\s*\n+", normalized) if b.strip()]
+    if paragraph_break == "auto" and len(blocks) == 1:
+        single_lines = [ln.strip() for ln in blocks[0].split("\n") if ln.strip()]
+        if len(single_lines) >= 3 or (len(single_lines) >= 2 and len(blocks[0]) > 240):
+            return single_lines
+    return blocks
 
 
 def chunk_paragraph(paragraph: str, max_chars: int | None = None) -> list[str]:
@@ -81,6 +96,7 @@ def segment_units(
     text: str,
     *,
     unit_mode: str = "paragraph",
+    paragraph_break: str = "auto",
     min_chars: int | None = None,
     max_chars: int | None = None,
     unit_pattern: str | None = None,
@@ -124,7 +140,7 @@ def segment_units(
     if unit_mode == "line":
         raw_pieces = [ln.strip() for ln in normalized.split("\n") if ln.strip()]
     else:
-        raw_pieces = split_paragraphs(normalized)
+        raw_pieces = split_paragraphs(normalized, paragraph_break=paragraph_break)
 
     pieces: list[str] = []
     for piece in raw_pieces:
@@ -144,16 +160,18 @@ def segment_text(
     text: str,
     *,
     unit_mode: str = "paragraph",
+    paragraph_break: str = "auto",
     min_chars: int | None = None,
     max_chars: int | None = None,
     unit_pattern: str | None = None,
 ) -> list[str]:
-    """Segment text into units according to unit_mode, min_chars, max_chars, and unit_pattern."""
+    """Segment text into units according to unit_mode, paragraph_break, min_chars, max_chars, and unit_pattern."""
     return [
         txt
         for txt, _ in segment_units(
             text,
             unit_mode=unit_mode,
+            paragraph_break=paragraph_break,
             min_chars=min_chars,
             max_chars=max_chars,
             unit_pattern=unit_pattern,

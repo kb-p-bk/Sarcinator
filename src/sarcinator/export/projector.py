@@ -8,6 +8,7 @@ from pathlib import Path
 from sqlalchemy import Connection
 
 from sarcinator.config import ProjectContext
+from sarcinator.config.defaults import get_workflow_preset
 from sarcinator.export.json_exp import (
     serialize_glossary,
     serialize_memory,
@@ -143,8 +144,10 @@ class ExportProjector:
         return out
 
     def export_scope(self, conn: Connection, scope_ref: str) -> list[Path]:
-        """Export a single scope's target MD, bilingual MD, and JSON files."""
+        """Export a single scope's target MD, parallel/bilingual MD, and JSON files."""
         self._sync_config()
+        preset = get_workflow_preset(self.ctx.config.workflow)
+        parallel_dir = self.ctx.config.export.parallel_dir.strip() or preset["parallel_dir"]
         scope = get_scope(conn, scope_ref)
         units = list_units(conn, scope=scope.id, limit=1_000_000)
         fname = _safe_filename(scope.slug)
@@ -185,6 +188,9 @@ class ExportProjector:
                         units,
                         include_notes=self.ctx.config.export.include_notes_in_target,
                         include_flag_notes=self.ctx.config.export.include_flag_notes_in_target,
+                        include_analysis=self.ctx.config.export.include_analysis_in_target,
+                        analysis_fields=self.ctx.config.analysis_fields,
+                        placeholder_label=preset["placeholder_label"],
                         unit_label_attr=self.ctx.config.export.target_unit_label_attr,
                         companion_links=companion_links or None,
                         inline_summaries=inline_sums or None,
@@ -198,14 +204,16 @@ class ExportProjector:
                     ),
                 )
             )
-        if "md_bilingual" in self.formats:
+        if "md_bilingual" in self.formats or "md_parallel" in self.formats:
             written.append(
                 _write_text(
-                    self.output_dir / "bilingual" / f"{fname}.md",
+                    self.output_dir / parallel_dir / f"{fname}.md",
                     render_scope_bilingual_md(
                         scope,
                         units,
                         include_flag_notes=self.ctx.config.export.include_flag_notes_in_bilingual,
+                        target_label=preset["target_label"],
+                        analysis_fields=self.ctx.config.analysis_fields,
                     ),
                 )
             )
@@ -224,7 +232,7 @@ class ExportProjector:
         terms = list_terms(conn, limit=1_000_000)
         scopes_by_id = self._scopes_by_id(conn)
         written: list[Path] = []
-        if "md_target" in self.formats or "md_bilingual" in self.formats:
+        if "md_target" in self.formats or "md_bilingual" in self.formats or "md_parallel" in self.formats:
             written.append(
                 _write_text(
                     self.output_dir / "glossary.md",
@@ -248,7 +256,7 @@ class ExportProjector:
         states_by_entity = {e.id: list_entity_states(conn, e.id) for e in entities}
         scopes_by_id = self._scopes_by_id(conn)
         written: list[Path] = []
-        if "md_target" in self.formats or "md_bilingual" in self.formats:
+        if "md_target" in self.formats or "md_bilingual" in self.formats or "md_parallel" in self.formats:
             written.append(
                 _write_text(
                     self.output_dir / "summaries.md",

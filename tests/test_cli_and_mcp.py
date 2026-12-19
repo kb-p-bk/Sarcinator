@@ -596,17 +596,40 @@ def test_mcp_unbound_init_open_ingest_root_guard_and_roots_autodetect(
         assert Path(auto_info2["project"]["root"]) == book2.resolve()
         assert auto_info2["project"]["name"] == "Book Two"
 
+        # Switching to an uninitialized directory unbinds the stale Book Two context
+        uninit_dir = tmp_path / "fresh_folder"
+        uninit_dir.mkdir()
+        active_roots = [uninit_dir]
+        await notif_entry.handler(NotificationParams())
+
+        unbound_info = await info_wrapper(sarcinator_mcp_ctx=fake_ctx)
+        assert unbound_info["project"] is None
+        assert unbound_info["status"] == "unbound"
+        assert unbound_info["client_roots"] == [str(uninit_dir.resolve())]
+
     anyio.run(_run)
 
-    # CLI 'mcp' without --project outside any project folder starts cleanly with ctx=None
+    # CLI 'mcp' without --project passes pinned=False even if cwd contains a sarcinator.toml
     empty_dir = tmp_path / "empty_cwd"
     empty_dir.mkdir()
-    captured: list[object] = []
+    captured: list[tuple[object, bool | None]] = []
 
     import sarcinator.adapters.mcp_server as mcp_mod
 
-    monkeypatch.setattr(mcp_mod, "run_mcp_server", lambda ctx, **kw: captured.append(ctx))
+    monkeypatch.setattr(
+        mcp_mod,
+        "run_mcp_server",
+        lambda ctx, **kw: captured.append((ctx, kw.get("pinned"))),
+    )
     monkeypatch.chdir(empty_dir)
     assert cli_main(["mcp"]) == 0
-    assert captured == [None]
+    assert captured == [(None, False)]
+
+    monkeypatch.chdir(tmp_path / "book1")
+    assert cli_main(["mcp"]) == 0
+    assert captured[-1][0] is not None
+    assert captured[-1][1] is False
+
+    assert cli_main(["--project", str(tmp_path / "book1"), "mcp"]) == 0
+    assert captured[-1][1] is True
 

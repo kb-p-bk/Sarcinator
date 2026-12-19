@@ -7,11 +7,13 @@ from contextlib import contextmanager
 from dataclasses import fields, is_dataclass
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 from sqlalchemy import Connection, func, select
 
 from sarcinator.config import ProjectContext, init_project
+from sarcinator.config.defaults import get_workflow_preset
 from sarcinator.db.tables import entities, glossary_terms, summaries, unit_flags, units
 from sarcinator.errors import PermissionDeniedError, ProjectNotFoundError, ValidationError
 from sarcinator.export import ExportProjector
@@ -121,6 +123,8 @@ def _compact_unit(
             out["target_text"] = u_plain["target_text"]
         if u_plain.get("notes"):
             out["notes"] = u_plain["notes"]
+        if u_plain.get("analysis"):
+            out["analysis"] = u_plain["analysis"]
     if u_plain.get("attributes"):
         out["attributes"] = u_plain["attributes"]
     return out
@@ -408,7 +412,7 @@ class WorkbenchGateway:
         if self.policy.can_read_target():
             return plain
         for item in plain:
-            if item.get("field") in ("target_text", "notes"):
+            if item.get("field") in ("target_text", "notes", "analysis_json"):
                 item["old_value"] = None
                 item["new_value"] = None
         return plain
@@ -432,10 +436,14 @@ class WorkbenchGateway:
         target_lang: str,
         *,
         project_name: str = "",
+        workflow: str = "translation",
+        analysis_fields: list[str] | str | None = None,
         export_mode: str = "on_write",
         include_notes_in_target: bool = False,
         include_flag_notes_in_target: bool = False,
         include_flag_notes_in_bilingual: bool = False,
+        include_analysis_in_target: bool | None = None,
+        parallel_dir: str = "",
         target_unit_label_attr: str = "",
         target_summary_kinds: str | list[str] | None = None,
         inline_target_summary_kinds: str | list[str] | None = None,
@@ -495,12 +503,16 @@ class WorkbenchGateway:
             source_lang=source_lang,
             target_lang=target_lang,
             project_name=project_name,
+            workflow=workflow,
             extra_flags=parsed_flags or None,
             extra_attrs=parsed_attrs or None,
+            analysis_fields=analysis_fields,
             export_mode=export_mode,
             include_notes_in_target=include_notes_in_target,
             include_flag_notes_in_target=include_flag_notes_in_target,
             include_flag_notes_in_bilingual=include_flag_notes_in_bilingual,
+            include_analysis_in_target=include_analysis_in_target,
+            parallel_dir=parallel_dir,
             target_unit_label_attr=target_unit_label_attr,
             target_summary_kinds=target_summary_kinds,
             inline_target_summary_kinds=inline_target_summary_kinds,
@@ -563,12 +575,16 @@ class WorkbenchGateway:
                 "name": ctx.config.project_name,
                 "source_lang": ctx.config.source_lang,
                 "target_lang": ctx.config.target_lang,
+                "workflow": ctx.config.workflow,
+                "analysis_fields": list(ctx.config.analysis_fields),
                 "export_mode": ctx.config.export.mode,
                 "export": {
                     "mode": ctx.config.export.mode,
                     "include_notes_in_target": ctx.config.export.include_notes_in_target,
                     "include_flag_notes_in_target": ctx.config.export.include_flag_notes_in_target,
                     "include_flag_notes_in_bilingual": ctx.config.export.include_flag_notes_in_bilingual,
+                    "include_analysis_in_target": ctx.config.export.include_analysis_in_target,
+                    "parallel_dir": ctx.config.export.parallel_dir,
                     "target_unit_label_attr": ctx.config.export.target_unit_label_attr,
                     "target_summary_kinds": list(ctx.config.export.target_summary_kinds),
                     "inline_target_summary_kinds": list(ctx.config.export.inline_target_summary_kinds),
@@ -637,6 +653,7 @@ class WorkbenchGateway:
     ) -> dict[str, Any]:
         self.policy.require_tool("unit.import")
         with self._conn(project_root=project_root) as conn:
+            default_status = get_workflow_preset(self.ctx.config.workflow)["initial_status"]
             if file_path is not None:
                 res = import_json_file(
                     conn,
@@ -644,6 +661,7 @@ class WorkbenchGateway:
                     on_conflict=on_conflict,
                     overwrite_target=overwrite_target,
                     auto_define_flags=auto_define_flags,
+                    default_initial_status=default_status,
                     agent_id=self.agent_id,
                     role=self.policy.role,
                 )
@@ -654,6 +672,7 @@ class WorkbenchGateway:
                     on_conflict=on_conflict,
                     overwrite_target=overwrite_target,
                     auto_define_flags=auto_define_flags,
+                    default_initial_status=default_status,
                     agent_id=self.agent_id,
                     role=self.policy.role,
                 )
@@ -664,6 +683,7 @@ class WorkbenchGateway:
                     on_conflict=on_conflict,
                     overwrite_target=overwrite_target,
                     auto_define_flags=auto_define_flags,
+                    default_initial_status=default_status,
                     agent_id=self.agent_id,
                     role=self.policy.role,
                 )
@@ -682,6 +702,69 @@ class WorkbenchGateway:
             self.projector.maybe_auto_export(conn, scope_ids=scope_ids, project_meta=True)
             return to_plain(res)
 
+    def _resolve_project_file(self, ctx: ProjectContext, raw_path: Path | str) -> Path:
+        fpath = Path(raw_path).expanduser()
+        if not fpath.is_absolute() and not fpath.is_file():
+            candidate = ctx.root / fpath
+            if candidate.is_file():
+                fpath = candidate
+        if not fpath.is_file():
+            raise ValidationError(f"Source file not found: {raw_path!r}")
+        return fpath
+
+    def _parse_source_to_bundles(
+        self,
+        fpath: Path,
+        *,
+        scope: str,
+        title: str = "",
+        file_format: str = "auto",
+        mode: str = "paragraph",
+        paragraph_break: str = "auto",
+        min_chars: int | None = None,
+        max_chars: int | None = None,
+        split_headings: bool = False,
+        heading_level: int = 1,
+        chapter_pattern: str | None = None,
+        unit_pattern: str | None = None,
+        default_flags: list[str] | dict[str, Any] | None = None,
+        default_attributes: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        fmt = file_format.strip().lower() or "auto"
+        if fmt == "auto":
+            fmt = "md" if fpath.suffix.lower() in (".md", ".markdown") else "txt"
+        if fmt not in ("txt", "md"):
+            raise ValidationError(f"Invalid file_format {file_format!r}; expected 'auto', 'txt', or 'md'")
+
+        if fmt == "md":
+            return md_file_to_bundles(
+                fpath,
+                scope_slug=scope,
+                title=title,
+                split_headings=split_headings,
+                heading_level=heading_level,
+                unit_mode=mode,
+                paragraph_break=paragraph_break,
+                min_chars=min_chars,
+                max_chars=max_chars,
+                unit_pattern=unit_pattern,
+                default_flags=default_flags,
+                default_attributes=default_attributes,
+            )
+        return txt_file_to_bundles(
+            fpath,
+            scope_slug=scope,
+            title=title,
+            unit_mode=mode,
+            paragraph_break=paragraph_break,
+            min_chars=min_chars,
+            max_chars=max_chars,
+            unit_pattern=unit_pattern,
+            chapter_pattern=chapter_pattern,
+            default_flags=default_flags,
+            default_attributes=default_attributes,
+        )
+
     def ingest_text(
         self,
         file_path: Path | str,
@@ -690,6 +773,7 @@ class WorkbenchGateway:
         title: str = "",
         file_format: str = "auto",
         mode: str = "paragraph",
+        paragraph_break: str = "auto",
         min_chars: int | None = None,
         max_chars: int | None = None,
         split_headings: bool = False,
@@ -705,53 +789,172 @@ class WorkbenchGateway:
         """Parse a .txt/.md file into canonical bundles and import into the active project."""
         self.policy.require_tool("ingest.text")
         ctx = self._require_ctx(project_root)
-        fpath = Path(file_path).expanduser()
-        if not fpath.is_absolute() and not fpath.is_file():
-            candidate = ctx.root / fpath
-            if candidate.is_file():
-                fpath = candidate
-        if not fpath.is_file():
-            raise ValidationError(f"Source file not found: {file_path!r}")
-
-        fmt = file_format.strip().lower() or "auto"
-        if fmt == "auto":
-            fmt = "md" if fpath.suffix.lower() in (".md", ".markdown") else "txt"
-        if fmt not in ("txt", "md"):
-            raise ValidationError(f"Invalid file_format {file_format!r}; expected 'auto', 'txt', or 'md'")
-
-        if fmt == "md":
-            bundles: dict[str, Any] | list[dict[str, Any]] = md_file_to_bundles(
-                fpath,
-                scope_slug=scope,
-                title=title,
-                split_headings=split_headings,
-                heading_level=heading_level,
-                unit_mode=mode,
-                min_chars=min_chars,
-                max_chars=max_chars,
-                unit_pattern=unit_pattern,
-                default_flags=default_flags,
-                default_attributes=default_attributes,
-            )
-        else:
-            bundles = txt_file_to_bundles(
-                fpath,
-                scope_slug=scope,
-                title=title,
-                unit_mode=mode,
-                min_chars=min_chars,
-                max_chars=max_chars,
-                unit_pattern=unit_pattern,
-                chapter_pattern=chapter_pattern,
-                default_flags=default_flags,
-                default_attributes=default_attributes,
-            )
+        fpath = self._resolve_project_file(ctx, file_path)
+        bundles = self._parse_source_to_bundles(
+            fpath,
+            scope=scope,
+            title=title,
+            file_format=file_format,
+            mode=mode,
+            paragraph_break=paragraph_break,
+            min_chars=min_chars,
+            max_chars=max_chars,
+            split_headings=split_headings,
+            heading_level=heading_level,
+            chapter_pattern=chapter_pattern,
+            unit_pattern=unit_pattern,
+            default_flags=default_flags,
+            default_attributes=default_attributes,
+        )
         return self.unit_import(
             payload=bundles,
             on_conflict=on_conflict,
             overwrite_target=overwrite_target,
             project_root=project_root,
         )
+
+    def ingest_batch(
+        self,
+        *,
+        paths: list[str] | None = None,
+        glob_pattern: str | None = None,
+        scope_mode: str = "per_file",
+        scope: str | None = None,
+        file_format: str = "auto",
+        mode: str = "paragraph",
+        paragraph_break: str = "auto",
+        min_chars: int | None = None,
+        max_chars: int | None = None,
+        split_headings: bool = False,
+        heading_level: int = 1,
+        chapter_pattern: str | None = None,
+        unit_pattern: str | None = None,
+        default_flags: list[str] | dict[str, Any] | None = None,
+        default_attributes: dict[str, Any] | None = None,
+        on_conflict: str = "error",
+        overwrite_target: bool = False,
+        project_root: str | None = None,
+    ) -> dict[str, Any]:
+        """Parse and import multiple .txt/.md files in a single transaction and export."""
+        self.policy.require_tool("ingest.batch")
+        ctx = self._require_ctx(project_root)
+        if scope_mode not in ("per_file", "single_scope"):
+            raise ValidationError(
+                f"Invalid scope_mode={scope_mode!r}; expected 'per_file' or 'single_scope'"
+            )
+        if scope_mode == "single_scope" and not (scope and scope.strip()):
+            raise ValidationError("scope is required when scope_mode='single_scope'")
+
+        resolved_files: list[Path] = []
+        seen_paths: set[Path] = set()
+        for raw_p in paths or []:
+            fpath = self._resolve_project_file(ctx, raw_p).resolve()
+            if fpath not in seen_paths:
+                seen_paths.add(fpath)
+                resolved_files.append(fpath)
+        if glob_pattern and glob_pattern.strip():
+            gpat = glob_pattern.strip()
+            g_path = Path(gpat).expanduser()
+            if g_path.is_absolute():
+                matched = sorted(
+                    p.resolve() for p in g_path.parent.glob(g_path.name) if p.is_file()
+                )
+            else:
+                matched = sorted(p.resolve() for p in ctx.root.glob(gpat) if p.is_file())
+            for fpath in matched:
+                if fpath not in seen_paths:
+                    seen_paths.add(fpath)
+                    resolved_files.append(fpath)
+
+        if not resolved_files:
+            raise ValidationError("No source files matched paths/glob_pattern")
+
+        all_bundles: list[dict[str, Any]] = []
+        file_summaries: list[dict[str, Any]] = []
+        if scope_mode == "per_file":
+            prefix = f"{scope.strip()}_" if scope and scope.strip() else ""
+            for idx, fpath in enumerate(resolved_files, start=1):
+                clean_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", fpath.stem).strip("._") or f"file_{idx}"
+                target_slug = f"{prefix}{clean_stem}"
+                merged_attrs = {"source_file": fpath.name, **(default_attributes or {})}
+                bundles = self._parse_source_to_bundles(
+                    fpath,
+                    scope=target_slug,
+                    title=fpath.stem.replace("_", " ").strip(),
+                    file_format=file_format,
+                    mode=mode,
+                    paragraph_break=paragraph_break,
+                    min_chars=min_chars,
+                    max_chars=max_chars,
+                    split_headings=split_headings,
+                    heading_level=heading_level,
+                    chapter_pattern=chapter_pattern,
+                    unit_pattern=unit_pattern,
+                    default_flags=default_flags,
+                    default_attributes=merged_attrs,
+                )
+                for b in bundles:
+                    if len(bundles) == 1:
+                        b["scope"]["seq"] = idx
+                    all_bundles.append(b)
+                file_summaries.append(
+                    {
+                        "file": str(fpath),
+                        "scope": target_slug,
+                        "units": sum(len(b.get("units", [])) for b in bundles),
+                    }
+                )
+        else:
+            assert scope is not None
+            target_slug = scope.strip()
+            combined_units: list[dict[str, Any]] = []
+            combined_scope: dict[str, Any] | None = None
+            seq_counter = 1
+            for fpath in resolved_files:
+                merged_attrs = {"source_file": fpath.name, **(default_attributes or {})}
+                bundles = self._parse_source_to_bundles(
+                    fpath,
+                    scope=target_slug,
+                    file_format=file_format,
+                    mode=mode,
+                    paragraph_break=paragraph_break,
+                    min_chars=min_chars,
+                    max_chars=max_chars,
+                    split_headings=split_headings,
+                    heading_level=heading_level,
+                    chapter_pattern=chapter_pattern,
+                    unit_pattern=unit_pattern,
+                    default_flags=default_flags,
+                    default_attributes=merged_attrs,
+                )
+                file_unit_count = 0
+                for b in bundles:
+                    if combined_scope is None:
+                        combined_scope = dict(b["scope"])
+                    for u in b.get("units", []):
+                        u_copy = dict(u)
+                        u_copy["seq"] = seq_counter
+                        u_copy.pop("id", None)
+                        seq_counter += 1
+                        combined_units.append(u_copy)
+                        file_unit_count += 1
+                file_summaries.append(
+                    {"file": str(fpath), "scope": target_slug, "units": file_unit_count}
+                )
+            assert combined_scope is not None
+            all_bundles.append({"scope": combined_scope, "units": combined_units})
+
+        import_res = self.unit_import(
+            payload=all_bundles,
+            on_conflict=on_conflict,
+            overwrite_target=overwrite_target,
+            project_root=project_root,
+        )
+        return {
+            "files_processed": len(resolved_files),
+            "files": file_summaries,
+            **import_res,
+        }
 
     def unit_get(self, unit_id: str) -> dict[str, Any]:
         self.policy.require_tool("unit.get")
@@ -879,6 +1082,8 @@ class WorkbenchGateway:
         *,
         target_text: str | Any = _UNSET,
         notes: str | Any = _UNSET,
+        analysis: dict[str, Any] | Any = _UNSET,
+        merge_analysis: bool = True,
         status: str | Any = _UNSET,
         set_flags: Any = None,
         clear_flags: list[str] | None = None,
@@ -904,6 +1109,8 @@ class WorkbenchGateway:
                 unit_id,
                 target_text=target_text,
                 notes=notes,
+                analysis=analysis,
+                merge_analysis=merge_analysis,
                 status=status,
                 set_flags=set_flags,
                 clear_flags=clear_flags,
@@ -1132,10 +1339,11 @@ class WorkbenchGateway:
             next_win: dict[str, Any] | None = None
             window_terms: dict[str, Any] | None = None
             if include_next_window:
+                preset = get_workflow_preset(self.ctx.config.workflow)
                 nxt = next_unit(
                     conn,
                     scope=scope,
-                    without_flag="translated",
+                    without_flag=preset["done_flag"],
                     include_target=include_target,
                 )
                 if nxt is not None:
@@ -1189,6 +1397,7 @@ class WorkbenchGateway:
                 "name": self.ctx.config.project_name,
                 "source_lang": self.ctx.config.source_lang,
                 "target_lang": self.ctx.config.target_lang,
+                "workflow": self.ctx.config.workflow,
                 "export_mode": self.ctx.config.export.mode,
             },
             "role": self.policy.role,
@@ -1502,7 +1711,7 @@ class WorkbenchGateway:
         self,
         query: str,
         *,
-        fields: tuple[str, ...] | list[str] = ("source", "target", "notes"),
+        fields: tuple[str, ...] | list[str] = ("source", "target", "notes", "analysis"),
         return_fields: list[str] | None = None,
         scope: str | None = None,
         flag: str | None = None,

@@ -21,6 +21,7 @@ TOOL_PERMISSIONS: dict[str, tuple[str, ...]] = {
     "scope.list": ("units:read_source",),
     "unit.import": ("ingest:run",),
     "ingest.text": ("ingest:run",),
+    "ingest.batch": ("ingest:run",),
     "unit.get": ("units:read_source",),
     "unit.window": ("units:read_source",),
     "unit.next": ("units:read_source",),

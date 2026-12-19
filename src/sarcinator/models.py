@@ -65,6 +65,7 @@ class Unit:
     source_text: str
     target_text: str = ""
     notes: str = ""
+    analysis: dict[str, Any] = field(default_factory=dict)
     status: str = "untranslated"
     attributes: dict[str, Any] = field(default_factory=dict)
     flags: dict[str, UnitFlag] = field(default_factory=dict)
@@ -81,6 +82,7 @@ class ImportResult:
     units_inserted: int = 0
     units_updated: int = 0
     units_skipped: int = 0
+    units_deleted: int = 0
     flags_defined: int = 0
     attrs_defined: int = 0
     flags_applied: int = 0
@@ -97,6 +99,8 @@ class ExportConfig:
     include_notes_in_target: bool = False
     include_flag_notes_in_target: bool = False
     include_flag_notes_in_bilingual: bool = False
+    include_analysis_in_target: bool = False
+    parallel_dir: str = ""
     target_unit_label_attr: str = ""
     target_summary_kinds: list[str] = field(default_factory=list)
     inline_target_summary_kinds: list[str] = field(default_factory=list)
@@ -117,10 +121,12 @@ class ProjectConfig:
     source_lang: str
     target_lang: str
     project_name: str = ""
+    workflow: str = "translation"
     export: ExportConfig = field(default_factory=ExportConfig)
     roles: dict[str, list[str]] = field(default_factory=dict)
     flags: list[FlagDefinition] = field(default_factory=list)
     attributes: list[AttrDefinition] = field(default_factory=list)
+    analysis_fields: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)

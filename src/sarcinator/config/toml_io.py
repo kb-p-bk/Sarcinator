@@ -7,7 +7,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from sarcinator.config.defaults import CONFIG_FILENAME, DEFAULT_ROLES
+from sarcinator.config.defaults import CONFIG_FILENAME, DEFAULT_ROLES, get_workflow_preset
 from sarcinator.errors import ProjectNotFoundError
 from sarcinator.models import AttrDefinition, ExportConfig, FlagDefinition, ProjectConfig
 
@@ -41,6 +41,7 @@ def dump_config_toml(config: ProjectConfig) -> str:
         f"name = {_toml_str(config.project_name)}",
         f"source_lang = {_toml_str(config.source_lang)}",
         f"target_lang = {_toml_str(config.target_lang)}",
+        f"workflow = {_toml_str(config.workflow)}",
         "",
         "[export]",
         f"mode = {_toml_str(config.export.mode)}",
@@ -49,6 +50,8 @@ def dump_config_toml(config: ProjectConfig) -> str:
         f"include_notes_in_target = {'true' if config.export.include_notes_in_target else 'false'}",
         f"include_flag_notes_in_target = {'true' if config.export.include_flag_notes_in_target else 'false'}",
         f"include_flag_notes_in_bilingual = {'true' if config.export.include_flag_notes_in_bilingual else 'false'}",
+        f"include_analysis_in_target = {'true' if config.export.include_analysis_in_target else 'false'}",
+        f"parallel_dir = {_toml_str(config.export.parallel_dir)}",
         f"target_unit_label_attr = {_toml_str(config.export.target_unit_label_attr)}",
         f"target_summary_kinds = {_toml_list(config.export.target_summary_kinds)}",
         f"inline_target_summary_kinds = {_toml_list(config.export.inline_target_summary_kinds)}",
@@ -60,6 +63,9 @@ def dump_config_toml(config: ProjectConfig) -> str:
         f"target_toc = {'true' if config.export.target_toc else 'false'}",
         f"target_toc_collapsible = {'true' if config.export.target_toc_collapsible else 'false'}",
         f"target_toc_title = {_toml_str(config.export.target_toc_title)}",
+        "",
+        "[analysis]",
+        f"fields = {_toml_list(config.analysis_fields)}",
         "",
         "[roles]",
     ]
@@ -117,6 +123,8 @@ def load_config(project_root: Path | str) -> ProjectConfig:
         include_notes_in_target=bool(exp_raw.get("include_notes_in_target", False)),
         include_flag_notes_in_target=bool(exp_raw.get("include_flag_notes_in_target", False)),
         include_flag_notes_in_bilingual=bool(exp_raw.get("include_flag_notes_in_bilingual", False)),
+        include_analysis_in_target=bool(exp_raw.get("include_analysis_in_target", False)),
+        parallel_dir=str(exp_raw.get("parallel_dir", "")),
         target_unit_label_attr=str(exp_raw.get("target_unit_label_attr", "")),
         target_summary_kinds=_toml_str_list(exp_raw.get("target_summary_kinds", [])),
         inline_target_summary_kinds=_toml_str_list(exp_raw.get("inline_target_summary_kinds", [])),
@@ -157,12 +165,18 @@ def load_config(project_root: Path | str) -> ProjectConfig:
         for item in raw.get("attributes", [])
     ]
 
+    workflow = str(proj.get("workflow", "translation")).strip().lower() or "translation"
+    get_workflow_preset(workflow)
+    analysis_raw = raw.get("analysis", {})
+
     return ProjectConfig(
         source_lang=str(proj.get("source_lang", "")),
         target_lang=str(proj.get("target_lang", "")),
         project_name=str(proj.get("name", "")),
+        workflow=workflow,
         export=export_cfg,
         roles=roles,
         flags=flags,
         attributes=attrs,
+        analysis_fields=_toml_str_list(analysis_raw.get("fields", [])),
     )

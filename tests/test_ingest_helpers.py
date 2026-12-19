@@ -120,3 +120,67 @@ def test_unit_pattern_preserves_internal_blank_lines_and_extracts_attrs() -> Non
     assert units[1]["source_text"].startswith("[59] Next section")
 
 
+def test_single_newline_paragraph_auto_replace_and_batch(tmp_path: Path) -> None:
+    from sarcinator.gateway import WorkbenchGateway
+
+    single_nl_text = "Paragraph one.\nParagraph two.\nParagraph three.\nParagraph four."
+    auto_bundles = txt_to_bundles(single_nl_text, scope_slug="ch_single", unit_mode="paragraph")
+    assert [u["source_text"] for u in auto_bundles[0]["units"]] == [
+        "Paragraph one.",
+        "Paragraph two.",
+        "Paragraph three.",
+        "Paragraph four.",
+    ]
+
+    strict_double = txt_to_bundles(
+        single_nl_text, scope_slug="ch_single", unit_mode="paragraph", paragraph_break="double"
+    )
+    assert len(strict_double[0]["units"]) == 1
+
+    gw = WorkbenchGateway(None, role="admin")
+    gw.project_init(str(tmp_path), source_lang="en", target_lang="en", workflow="editing")
+
+    ch_dir = tmp_path / "chapters"
+    ch_dir.mkdir()
+    (ch_dir / "01_intro.txt").write_text("First line.\nSecond line.\nThird line.", encoding="utf-8")
+    (ch_dir / "02_body.txt").write_text("Fourth line.\n\nFifth line.", encoding="utf-8")
+
+    # Initial ingest with double-newline produces 1 unit in 01_intro; replace re-ingests cleanly
+    first_res = gw.ingest_text(
+        "chapters/01_intro.txt", "01_intro", mode="paragraph", paragraph_break="double"
+    )
+    assert first_res["units_inserted"] == 1
+
+    rep_res = gw.ingest_text(
+        "chapters/01_intro.txt",
+        "01_intro",
+        mode="paragraph",
+        paragraph_break="auto",
+        on_conflict="replace",
+    )
+    assert rep_res["units_deleted"] == 1
+    assert rep_res["units_inserted"] == 3
+
+    # Multi-file batch ingestion via glob_pattern in per_file and single_scope modes
+    batch_res = gw.ingest_batch(
+        glob_pattern="chapters/*.txt",
+        scope_mode="per_file",
+        on_conflict="replace",
+    )
+    assert batch_res["files_processed"] == 2
+    assert batch_res["units_deleted"] == 3
+    assert batch_res["units_inserted"] == 5
+    u1 = gw.unit_get("01_intro.u0001")
+    assert u1["attributes"]["source_file"] == "01_intro.txt"
+    assert u1["status"] == "unedited"
+
+    merged_res = gw.ingest_batch(
+        paths=["chapters/01_intro.txt", "chapters/02_body.txt"],
+        scope_mode="single_scope",
+        scope="combined",
+    )
+    assert merged_res["units_inserted"] == 5
+    assert gw.unit_get("combined.u0005")["attributes"]["source_file"] == "02_body.txt"
+    gw.ctx.close()
+
+

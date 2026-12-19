@@ -38,6 +38,8 @@ _UNIT_FIELD_MAP = {
     "target": "target_text",
     "target_text": "target_text",
     "notes": "notes",
+    "analysis": "analysis_text",
+    "analysis_text": "analysis_text",
 }
 
 
@@ -129,7 +131,7 @@ def _prepare_unit_search_clauses(
     conn: Connection,
     query: str,
     *,
-    fields: tuple[str, ...] | list[str] = ("source", "target", "notes"),
+    fields: tuple[str, ...] | list[str] = ("source", "target", "notes", "analysis"),
     scope: str | None = None,
     flag: str | None = None,
     without_flag: str | None = None,
@@ -143,7 +145,7 @@ def _prepare_unit_search_clauses(
         col_name = _UNIT_FIELD_MAP.get(f)
         if col_name is None:
             raise ValidationError(f"Unsupported unit search field: {f!r}")
-        if not include_target and col_name in ("target_text", "notes"):
+        if not include_target and col_name in ("target_text", "notes", "analysis_text"):
             continue
         if col_name not in seen_names:
             seen_names.add(col_name)
@@ -174,7 +176,7 @@ def count_search_units(
     conn: Connection,
     query: str,
     *,
-    fields: tuple[str, ...] | list[str] = ("source", "target", "notes"),
+    fields: tuple[str, ...] | list[str] = ("source", "target", "notes", "analysis"),
     scope: str | None = None,
     flag: str | None = None,
     without_flag: str | None = None,
@@ -207,7 +209,7 @@ def search_units(
     conn: Connection,
     query: str,
     *,
-    fields: tuple[str, ...] | list[str] = ("source", "target", "notes"),
+    fields: tuple[str, ...] | list[str] = ("source", "target", "notes", "analysis"),
     scope: str | None = None,
     flag: str | None = None,
     without_flag: str | None = None,

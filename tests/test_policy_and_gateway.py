@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -502,5 +503,143 @@ def test_dynamic_project_init_open_ingest_text_and_root_guardrail(tmp_path: Path
     gw.unit_put("ch01.u0002", target_text="Second.", project_root=str(proj_a))
     assert gw.unit_get("ch01.u0002")["target_text"] == "Second."
     gw.ctx.close()
+
+
+def test_editing_and_analysis_workflows_with_structured_analysis(tmp_path: Path) -> None:
+    edit_root = tmp_path / "editing_proj"
+    gw_edit = WorkbenchGateway(None, role="admin")
+    edit_info = gw_edit.project_init(
+        str(edit_root),
+        source_lang="en",
+        target_lang="en",
+        project_name="Novel Edit",
+        workflow="editing",
+    )
+    assert edit_info["project"]["workflow"] == "editing"
+    gw_edit.unit_import(
+        {
+            "scope": {"slug": "ch01", "title": "Chapter 1"},
+            "units": [
+                {"seq": 1, "source_text": "Original draft sentence."},
+                {"seq": 2, "source_text": "Second unedited sentence."},
+            ],
+        }
+    )
+    assert gw_edit.unit_get("ch01.u0001")["status"] == "unedited"
+    gw_edit.unit_put(
+        "ch01.u0001",
+        target_text="Polished opening sentence.",
+        status="edited",
+        set_flags=["edited"],
+    )
+    resume_edit = gw_edit.session_resume(compact=True)
+    assert resume_edit["project"]["workflow"] == "editing"
+    assert resume_edit["next_unit"]["id"] == "ch01.u0002"
+    assert (edit_root / "exports" / "parallel" / "ch01.md").is_file()
+    parallel_md = (edit_root / "exports" / "parallel" / "ch01.md").read_text(encoding="utf-8")
+    assert "**Edited:**" in parallel_md
+    target_edit_md = (edit_root / "exports" / "target" / "ch01.md").read_text(encoding="utf-8")
+    assert "_[Unedited: ch01.u0002]_" in target_edit_md
+    gw_edit.ctx.close()
+
+    # Analysis workflow with ordered structured analysis facets, FTS search, batch, revert, and lookahead redaction
+    ana_root = tmp_path / "wittgenstein"
+    gw = WorkbenchGateway(None, role="admin")
+    ana_info = gw.project_init(
+        str(ana_root),
+        source_lang="en",
+        target_lang="en",
+        project_name="Philosophical Investigations",
+        workflow="analysis",
+        analysis_fields=["argument", "key_terms", "cross_refs"],
+    )
+    assert ana_info["project"]["workflow"] == "analysis"
+    assert ana_info["project"]["analysis_fields"] == ["argument", "key_terms", "cross_refs"]
+    assert ana_info["project"]["export"]["include_analysis_in_target"] is True
+
+    gw.unit_import(
+        {
+            "scope": {"slug": "pi_001", "title": "Sections 1-2"},
+            "units": [
+                {"seq": 1, "source_text": "Augustine describes a particular picture of human language."},
+                {"seq": 2, "source_text": "That philosophical concept of meaning fits a primitive language."},
+            ],
+        }
+    )
+    assert gw.unit_get("pi_001.u0001")["status"] == "unannotated"
+
+    gw.unit_put(
+        "pi_001.u0001",
+        analysis={
+            "cross_refs": ["PI §2", "PI §43"],
+            "argument": "Critique of ostensive naming as the sole basis of meaning",
+            "key_terms": ["language-game", "ostensive definition"],
+            "extra_note": "Compare Tractatus 3.203",
+        },
+        status="annotated",
+        set_flags=["annotated"],
+    )
+    # Merge updates + remove a facet via None
+    gw.unit_put(
+        "pi_001.u0001",
+        analysis={"extra_note": None, "argument": "Critique of the Augustinian picture"},
+        merge_analysis=True,
+    )
+    u1 = gw.unit_get("pi_001.u0001")
+    assert "extra_note" not in u1["analysis"]
+    assert u1["analysis"]["cross_refs"] == ["PI §2", "PI §43"]
+
+    # Search inside structured analysis fields
+    hits = gw.search_units("Augustinian", fields=["analysis"], compact=True, paginated=True)
+    assert hits["total_matching"] == 1
+    assert hits["items"][0]["id"] == "pi_001.u0001"
+    assert "Augustinian" in hits["items"][0]["analysis"]["argument"]
+
+    # Batch analysis update & revision revert
+    gw.unit_put_batch(
+        [
+            {
+                "unit_id": "pi_001.u0002",
+                "analysis": {"argument": "Builder's language-game (§2)"},
+                "set_flags": ["annotated"],
+                "status": "annotated",
+            }
+        ]
+    )
+    hist = gw.unit_history("pi_001.u0001")
+    ana_revs = [r for r in hist if r["field"] == "analysis_json"]
+    assert len(ana_revs) >= 2
+    gw.unit_revert("pi_001.u0001", ana_revs[0]["id"], mode="undo")
+    assert "extra_note" in gw.unit_get("pi_001.u0001")["analysis"]
+
+    # Commentary and target exports include ordered analysis facets without [Unannotated] placeholder
+    comm_md = (ana_root / "exports" / "commentary" / "pi_001.md").read_text(encoding="utf-8")
+    assert "**Commentary:**" in comm_md
+    assert "**Analysis:**" in comm_md
+    assert comm_md.index("- **argument:**") < comm_md.index("- **key_terms:**") < comm_md.index("- **cross_refs:**")
+    target_md = (ana_root / "exports" / "target" / "pi_001.md").read_text(encoding="utf-8")
+    assert "_[Unannotated: pi_001.u0001]_" not in target_md
+    assert "> - **argument:**" in target_md
+
+    # JSON export includes analysis and project metadata
+    scope_json = json.loads((ana_root / "exports" / "json" / "scopes" / "pi_001.json").read_text(encoding="utf-8"))
+    assert scope_json["units"][0]["analysis"]["cross_refs"] == ["PI §2", "PI §43"]
+
+    # Lookahead role hides analysis and analysis_json revisions
+    la = WorkbenchGateway(gw.ctx, role="lookahead")
+    assert la.unit_get("pi_001.u0001")["analysis"] == {}
+    assert la.search_units("Tractatus", fields=["analysis"]) == []
+    la_revs = la.unit_recent_revisions()
+    assert all(
+        r["old_value"] is None and r["new_value"] is None
+        for r in la_revs
+        if r["field"] == "analysis_json"
+    )
+
+    # Compatibility: translation statuses still work seamlessly alongside editing/analysis statuses
+    gw.unit_put("pi_001.u0002", status="translated")
+    assert gw.unit_get("pi_001.u0002")["status"] == "translated"
+    gw.ctx.close()
+
 
 

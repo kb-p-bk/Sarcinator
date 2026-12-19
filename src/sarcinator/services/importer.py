@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Connection, func, insert, or_, select, update
+from sqlalchemy import Connection, delete, func, insert, or_, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from sarcinator.db import transaction
@@ -22,14 +22,16 @@ from sarcinator.errors import ConflictError, NotFoundError, ValidationError
 from sarcinator.models import AttrDefinition, FlagDefinition, ImportResult, Scope
 from sarcinator.services._shared import (
     append_revision,
+    flatten_analysis_text,
     load_flag_map,
+    normalize_analysis_dict,
     normalize_unit_flags,
     resolve_scope_id,
     utc_now as _utc_now,
     validate_and_ensure_flag,
 )
 
-VALID_ON_CONFLICT = ("error", "skip", "update")
+VALID_ON_CONFLICT = ("error", "skip", "update", "replace")
 VALID_FLAG_TYPES = ("bool", "string", "enum")
 VALID_ATTR_KINDS = ("unit", "scope", "both")
 VALID_ATTR_TYPES = ("string", "int", "float", "bool", "json")
@@ -302,6 +304,8 @@ def _apply_bundle_tx(
     on_conflict: str,
     overwrite_target: bool,
     auto_define_flags: bool,
+    default_initial_status: str = "untranslated",
+    replaced_scopes: set[str] | None = None,
     agent_id: str,
     role: str,
 ) -> None:
@@ -328,6 +332,13 @@ def _apply_bundle_tx(
         result.scopes_created += 1
     else:
         result.scopes_updated += 1
+        if on_conflict == "replace" and (
+            replaced_scopes is None or scope.id not in replaced_scopes
+        ):
+            del_res = conn.execute(delete(units).where(units.c.scope_id == scope.id))
+            result.units_deleted += int(del_res.rowcount or 0)
+            if replaced_scopes is not None:
+                replaced_scopes.add(scope.id)
 
     max_seq = conn.execute(
         select(func.coalesce(func.max(units.c.seq), 0)).where(units.c.scope_id == scope.id)
@@ -358,9 +369,15 @@ def _apply_bundle_tx(
         unit_id = str(raw_unit.get("id") or f"{scope.slug}.u{seq:04d}").strip()
         target_text = str(raw_unit.get("target_text") or "")
         notes = str(raw_unit.get("notes") or "")
+        raw_analysis = raw_unit.get("analysis")
+        incoming_analysis = (
+            normalize_analysis_dict(raw_analysis, merge=False)
+            if raw_analysis is not None
+            else {}
+        )
         status = str(
             raw_unit.get("status")
-            or ("draft" if target_text.strip() else "untranslated")
+            or ("draft" if (target_text.strip() or incoming_analysis) else default_initial_status)
         )
         incoming_attrs = dict(raw_unit.get("attributes") or {})
         unit_flags_list = normalize_unit_flags(raw_unit.get("flags"))
@@ -386,7 +403,17 @@ def _apply_bundle_tx(
             target_id = str(existing["id"])
             old_source = str(existing["source_text"])
             old_target = str(existing["target_text"])
+            old_analysis_json = str(existing["analysis_json"] or "{}")
             merged_attrs = {**json.loads(str(existing["attributes_json"])), **incoming_attrs}
+            merged_analysis = (
+                normalize_analysis_dict(
+                    incoming_analysis, json.loads(old_analysis_json), merge=True
+                )
+                if incoming_analysis
+                else json.loads(old_analysis_json)
+            )
+            new_analysis_json = json.dumps(merged_analysis, ensure_ascii=False)
+            new_analysis_text = flatten_analysis_text(merged_analysis)
             new_target = (
                 target_text
                 if (overwrite_target or (target_text and not old_target))
@@ -402,6 +429,8 @@ def _apply_bundle_tx(
                     source_text=source_text,
                     target_text=new_target,
                     notes=new_notes,
+                    analysis_json=new_analysis_json,
+                    analysis_text=new_analysis_text,
                     status=new_status,
                     attributes_json=json.dumps(merged_attrs, ensure_ascii=False),
                     updated_at=now,
@@ -431,6 +460,18 @@ def _apply_bundle_tx(
                     role=role,
                     created_at=now,
                 )
+            if old_analysis_json != new_analysis_json:
+                append_revision(
+                    conn,
+                    unit_id=target_id,
+                    field="analysis_json",
+                    old_value=old_analysis_json,
+                    new_value=new_analysis_json,
+                    reason="import_update",
+                    agent_id=agent_id,
+                    role=role,
+                    created_at=now,
+                )
             result.units_updated += 1
             active_unit_id = target_id
         else:
@@ -443,6 +484,8 @@ def _apply_bundle_tx(
                     source_text=source_text,
                     target_text=target_text,
                     notes=notes,
+                    analysis_json=json.dumps(incoming_analysis, ensure_ascii=False),
+                    analysis_text=flatten_analysis_text(incoming_analysis),
                     status=status,
                     attributes_json=json.dumps(merged_attrs, ensure_ascii=False),
                     created_at=now,
@@ -529,6 +572,7 @@ def import_bundle(
     on_conflict: str = "error",
     overwrite_target: bool = False,
     auto_define_flags: bool = True,
+    default_initial_status: str = "untranslated",
     agent_id: str = "user",
     role: str = "admin",
 ) -> ImportResult:
@@ -541,6 +585,7 @@ def import_bundle(
     records = payload if isinstance(payload, list) else [payload]
     bundles = _normalize_records_to_bundles(records)
     result = ImportResult()
+    replaced_scopes: set[str] = set()
 
     with transaction(conn):
         for bundle in bundles:
@@ -551,6 +596,8 @@ def import_bundle(
                 on_conflict=on_conflict,
                 overwrite_target=overwrite_target,
                 auto_define_flags=auto_define_flags,
+                default_initial_status=default_initial_status,
+                replaced_scopes=replaced_scopes,
                 agent_id=agent_id,
                 role=role,
             )
@@ -564,6 +611,7 @@ def import_jsonl(
     on_conflict: str = "error",
     overwrite_target: bool = False,
     auto_define_flags: bool = True,
+    default_initial_status: str = "untranslated",
     agent_id: str = "user",
     role: str = "admin",
 ) -> ImportResult:
@@ -587,6 +635,7 @@ def import_jsonl(
         on_conflict=on_conflict,
         overwrite_target=overwrite_target,
         auto_define_flags=auto_define_flags,
+        default_initial_status=default_initial_status,
         agent_id=agent_id,
         role=role,
     )
@@ -599,6 +648,7 @@ def import_json_file(
     on_conflict: str = "error",
     overwrite_target: bool = False,
     auto_define_flags: bool = True,
+    default_initial_status: str = "untranslated",
     agent_id: str = "user",
     role: str = "admin",
 ) -> ImportResult:
@@ -612,6 +662,7 @@ def import_json_file(
             on_conflict=on_conflict,
             overwrite_target=overwrite_target,
             auto_define_flags=auto_define_flags,
+            default_initial_status=default_initial_status,
             agent_id=agent_id,
             role=role,
         )
@@ -627,6 +678,7 @@ def import_json_file(
         on_conflict=on_conflict,
         overwrite_target=overwrite_target,
         auto_define_flags=auto_define_flags,
+        default_initial_status=default_initial_status,
         agent_id=agent_id,
         role=role,
     )

@@ -42,6 +42,7 @@ def _mcp_tool_wrapper(
     has_output_schema: bool = False,
     wrap_output: bool = False,
     before_call: Callable[[Context | None, str], Awaitable[None]] | None = None,
+    after_call: Callable[[Context | None, str, Any], Any] | None = None,
 ) -> Callable[..., Any]:
     @wraps(fn)
     async def wrapped(*args: Any, **kwargs: Any) -> Any:
@@ -52,6 +53,8 @@ def _mcp_tool_wrapper(
             result = fn(*args, **kwargs)
         except (SarcinatorError, ValueError) as exc:
             raise ToolError(f"{type(exc).__name__}: {exc}") from exc
+        if after_call is not None:
+            result = after_call(mcp_ctx, tool_name, result)
 
         is_compact = bool(kwargs["compact"]) if "compact" in kwargs else default_compact
         if is_compact and result is not None:
@@ -89,19 +92,26 @@ def create_mcp_server(
     *,
     role: str = "admin",
     agent_id: str | None = None,
+    pinned: bool | None = None,
 ) -> MCPServer:
     """Create an MCPServer instance exposing only tools permitted for `role`."""
     resolved_agent = agent_id or f"mcp:{role}"
     gw = WorkbenchGateway(ctx, role=role, agent_id=resolved_agent)
-    pinned_at_startup = ctx is not None
-    roots_dirty = ctx is None
+    pinned_at_startup = (ctx is not None) if pinned is None else pinned
+    roots_dirty = not pinned_at_startup
+    last_roots: tuple[Path, ...] | None = None
+    explicitly_bound_root: Path | None = None
 
     async def _maybe_bind_from_roots(mcp_ctx: Context | None, tool_name: str) -> None:
-        nonlocal roots_dirty
+        nonlocal roots_dirty, last_roots, explicitly_bound_root
+        if pinned_at_startup:
+            return
         if tool_name in ("project_open", "project_init"):
             roots_dirty = False
             return
-        if mcp_ctx is None or (gw.current_ctx is not None and not roots_dirty):
+        if mcp_ctx is None:
+            return
+        if gw.current_ctx is not None and not roots_dirty and tool_name != "project_info":
             return
         roots_dirty = False
         try:
@@ -118,16 +128,28 @@ def create_mcp_server(
         except Exception:
             return
 
+        cur_roots_list: list[Path] = []
         detected: dict[Path, Path] = {}
         for root in getattr(roots_res, "roots", []) or []:
             local = _file_uri_to_path(getattr(root, "uri", ""))
             if local is None or not local.exists():
                 continue
+            resolved_local = local.resolve()
+            cur_roots_list.append(resolved_local)
             try:
-                proj_root = find_project_root(local)
+                proj_root = find_project_root(resolved_local)
             except ProjectNotFoundError:
                 continue
             detected[proj_root] = proj_root
+
+        cur_roots = tuple(cur_roots_list)
+        if cur_roots != last_roots:
+            explicitly_bound_root = None
+            last_roots = cur_roots
+
+        if explicitly_bound_root is not None:
+            return
+
         if len(detected) == 1:
             only_root = next(iter(detected.values()))
             if gw.current_ctx is None or gw.current_ctx.root != only_root:
@@ -135,6 +157,26 @@ def create_mcp_server(
                     gw.project_open(str(only_root))
                 except SarcinatorError:
                     pass
+        elif cur_roots and gw.current_ctx is not None and gw.current_ctx.root not in detected:
+            prev = gw.current_ctx
+            gw.ctx = None
+            prev.close()
+
+    def _after_tool_call(_mcp_ctx: Context | None, tool_name: str, result: Any) -> Any:
+        nonlocal explicitly_bound_root
+        if not pinned_at_startup and tool_name in ("project_open", "project_init"):
+            explicitly_bound_root = (
+                gw.current_ctx.root if gw.current_ctx is not None else None
+            )
+        if (
+            tool_name == "project_info"
+            and isinstance(result, dict)
+            and result.get("project") is None
+            and last_roots
+        ):
+            result["client_roots"] = [str(p) for p in last_roots]
+            result["status"] = "unbound"
+        return result
 
     if gw.current_ctx is not None:
         header = (
@@ -205,6 +247,7 @@ def create_mcp_server(
                 has_output_schema=fn_meta.output_schema is not None,
                 wrap_output=fn_meta.wrap_output,
                 before_call=_maybe_bind_from_roots,
+                after_call=_after_tool_call,
             ),
             name=tool.name,
             description=tool.description,
@@ -221,9 +264,10 @@ def run_mcp_server(
     transport: str = "stdio",
     host: str = "127.0.0.1",
     port: int = 8000,
+    pinned: bool | None = None,
 ) -> None:
     """Start the role-scoped MCP server."""
-    server = create_mcp_server(ctx, role=role, agent_id=agent_id)
+    server = create_mcp_server(ctx, role=role, agent_id=agent_id, pinned=pinned)
     if transport == "stdio":
         server.run(transport="stdio")
     elif transport == "streamable-http":

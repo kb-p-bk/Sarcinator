@@ -16,6 +16,7 @@ from sarcinator.config.defaults import (
     DEFAULT_FLAGS,
     DEFAULT_ROLES,
     STATE_DIRNAME,
+    get_workflow_preset,
 )
 from sarcinator.config.toml_io import dump_config_toml, load_config
 from sarcinator.db import create_db_engine, migrate, transaction
@@ -123,12 +124,16 @@ def init_project(
     target_lang: str,
     *,
     project_name: str = "",
+    workflow: str = "translation",
     extra_flags: list[FlagDefinition] | None = None,
     extra_attrs: list[AttrDefinition] | None = None,
+    analysis_fields: str | list[str] | None = None,
     export_mode: str = "on_write",
     include_notes_in_target: bool = False,
     include_flag_notes_in_target: bool = False,
     include_flag_notes_in_bilingual: bool = False,
+    include_analysis_in_target: bool | None = None,
+    parallel_dir: str = "",
     target_unit_label_attr: str = "",
     target_summary_kinds: str | list[str] | None = None,
     inline_target_summary_kinds: str | list[str] | None = None,
@@ -147,6 +152,13 @@ def init_project(
         raise ValidationError("source_lang and target_lang must be non-empty")
     if export_mode not in ("on_write", "manual"):
         raise ValidationError(f"Invalid export_mode: {export_mode!r}")
+    clean_workflow = (workflow or "translation").strip().lower()
+    get_workflow_preset(clean_workflow)
+    resolved_include_analysis = (
+        (clean_workflow == "analysis")
+        if include_analysis_in_target is None
+        else bool(include_analysis_in_target)
+    )
 
     project_root = Path(root).resolve()
     state_dir = project_root / STATE_DIRNAME
@@ -167,11 +179,14 @@ def init_project(
         source_lang=source_lang.strip(),
         target_lang=target_lang.strip(),
         project_name=project_name.strip() or project_root.name,
+        workflow=clean_workflow,
         export=ExportConfig(
             mode=export_mode,
             include_notes_in_target=include_notes_in_target,
             include_flag_notes_in_target=include_flag_notes_in_target,
             include_flag_notes_in_bilingual=include_flag_notes_in_bilingual,
+            include_analysis_in_target=resolved_include_analysis,
+            parallel_dir=parallel_dir.strip(),
             target_unit_label_attr=target_unit_label_attr.strip(),
             target_summary_kinds=_normalize_str_list(target_summary_kinds),
             inline_target_summary_kinds=_normalize_str_list(inline_target_summary_kinds),
@@ -187,6 +202,7 @@ def init_project(
         roles={k: list(v) for k, v in DEFAULT_ROLES.items()},
         flags=flags,
         attributes=attrs,
+        analysis_fields=_normalize_str_list(analysis_fields),
     )
 
     (project_root / config.export.output_dir).mkdir(parents=True, exist_ok=True)

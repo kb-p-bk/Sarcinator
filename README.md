@@ -1,13 +1,14 @@
 # Sarcinator
 
-A composable translation workbench for long-form and CJK texts, built with Python and SQLite.
+A composable workbench for long-form translation, monolingual editing, and structured textual analysis, built with Python and SQLite.
 
-Sarcinator exposes translation primitives—ordered bilingual units, progress and revisit flags, custom attributes, scoped summaries, entity cards, CJK-safe glossary scanning, bilingual search, and automatic Markdown/JSON export—through a shared core behind a CLI, a role-scoped MCP server, and a Python API.
+Sarcinator exposes composable primitives—ordered source/target units, structured per-unit analysis facets, workflow presets (`translation`, `editing`, `analysis`), progress and revisit flags, custom attributes, scoped summaries, entity cards, CJK-safe & inflectional glossary scanning, bilingual/full-text search, and automatic Markdown/JSON export—through a shared core behind a CLI, a role-scoped MCP server, and a Python API.
 
 ## Capabilities
 
-- **SQLite Source of Truth + Auto-Export**: Backed by SQLAlchemy Core and `.sarcinator/sarcinator.db`, incrementally materializing touched scopes, `glossary.md`, `summaries.md`, companion target docs (`target_summary_kinds`, optionally linked via `target_summary_links` or inlined via `inline_target_summary_kinds`), summary-anchored/attribute section headings, breaks, and nested Table of Contents (`target_section_heading_kinds`, `target_section_breaks`, `target_heading_attr`, `target_break_flag`, `target_toc`, `target_toc_collapsible`, `target_toc_title`), and structured JSON snapshots into `exports/` (with optional inline prose/flag notes and unit label headings via `include_notes_in_target`, `include_flag_notes_in_target`, `include_flag_notes_in_bilingual`, and `target_unit_label_attr`).
-- **Bring-Your-Own Ingestion**: Exposes a canonical JSON/JSONL import contract (`scope.upsert` and `unit.import`) so external parsers/chunkers can feed Sarcinator directly. Optional `.txt` and `.md` starter helpers (`ingest-text`) support `paragraph`, `line`, `char_budget`, and `whole` unit modes, plus `--unit-pattern` regex splitting (with named capture groups extracted as unit attributes).
+- **Workflow Presets (`translation` | `editing` | `analysis`) + Structured Analysis**: Configure `[project].workflow` at `init` to adapt initial statuses (`untranslated`/`unedited`/`unannotated`), progress flags (`translated`/`edited`/`annotated`), missing-target placeholders, and side-by-side export directories (`exports/bilingual/`, `exports/parallel/`, `exports/commentary/`). Units support a first-class, FTS5-indexed, revision-tracked `analysis` JSON object (`unit.analysis` + `[analysis].fields` ordering) alongside `notes` and `target_text`.
+- **SQLite Source of Truth + Auto-Export**: Backed by SQLAlchemy Core and `.sarcinator/sarcinator.db`, incrementally materializing touched scopes, `glossary.md`, `summaries.md`, companion target docs (`target_summary_kinds`, optionally linked via `target_summary_links` or inlined via `inline_target_summary_kinds`), summary-anchored/attribute section headings, breaks, and nested Table of Contents (`target_section_heading_kinds`, `target_section_breaks`, `target_heading_attr`, `target_break_flag`, `target_toc`, `target_toc_collapsible`, `target_toc_title`), and structured JSON snapshots into `exports/` (with optional inline prose notes, structured analysis, flag notes, and unit label headings via `include_notes_in_target`, `include_analysis_in_target`, `include_flag_notes_in_target`, `include_flag_notes_in_bilingual`, and `target_unit_label_attr`).
+- **Bring-Your-Own & Batch Ingestion**: Exposes a canonical JSON/JSONL import contract (`scope.upsert` and `unit.import`, including `on_conflict="replace"` to cleanly re-ingest scopes). Starter `.txt` and `.md` helpers (`ingest-text` and multi-file `ingest-batch` via `paths` or `glob_pattern`) support `paragraph` (with automatic single-newline fallback via `paragraph_break="auto"|"double"|"single"`), `line`, `char_budget`, and `whole` unit modes, plus `--unit-pattern` regex splitting.
 - **Zero-Ingestion Memory Mode**: Summaries, entities, and glossary terms have no mandatory dependency on ingested units—an agent can initialize a project and manage a story bible and termbase immediately.
 - **CJK & Inflected-Language Retrieval**: Uses dual SQLite FTS5 indexing (`unicode61` and `trigram`, with automatic `LIKE` fallback for 1-2 character CJK queries), longest-match term/entity scanning supporting CJK substrings, Unicode word boundaries, `*` stem wildcards (e.g. `consul*`, `re* public*`), and `re:` regex aliases, plus paginated/budgeted `search_units` and `unit_list` (`offset`, `next_offset`, `compact`, `fields`/`return_fields`, `max_text_chars`, and `max_chars` to prevent token overflow in large scopes) and an extensible `EmbeddingProvider` protocol for semantic search.
 - **Session Resume, Flags & Revisions**: Built-in progress/attention flags (`translated`, `reviewed`, `locked`, `needs_revisit`, `source_typo`, etc.) plus custom flags/attributes, one-call `session_resume` (`sarcinator resume`, defaulting `attention_flags` to any unit carrying a non-terminal flag and supporting `--compact`, `--no-recent`, `--no-flagged`, `--no-next-window`), `handoff` summaries, `unit_put_batch` / `unit put-batch` and `term_put_batch` / `term put-batch` (single transaction + single `on_write` export), `compact` & paginated list responses, `order_by="updated_at_desc"` / `unit_recent_revisions`, and append-only `unit_revisions` with `undo` / `restore` revert modes.
@@ -49,14 +50,17 @@ sarcinator init ./my_novel --source-lang ja --target-lang en \
   --attr "speaker:string:narrator"
 # For scholarly/annotated target exports with unit labels & notes:
 # sarcinator init ./brutus --source-lang la --target-lang en --include-notes-in-target --target-label-attr section
+# For structured analysis/commentary projects (e.g. philosophy/close reading):
+# sarcinator init ./investigations --source-lang en --target-lang en --workflow analysis --analysis-field argument --analysis-field key_terms --analysis-field cross_refs
 # For long prose scopes with anchored section headings, scene breaks, and a collapsible Table of Contents:
 # sarcinator init ./goriot --source-lang fr --target-lang en --target-section-heading-kind recap --target-section-breaks --target-toc --target-toc-collapsible
 
 # 2a. Import structured JSON/JSONL from your own parser
 sarcinator --project ./my_novel import --file ./chapters.jsonl --on-conflict update
 
-# 2b. Or use the starter .txt / .md helper (optional --unit-pattern preserves internal blank lines)
+# 2b. Or use starter .txt / .md helpers (single file or multi-file batch, optional --unit-pattern / --on-conflict replace)
 sarcinator --project ./my_novel ingest-text ./ch01.txt --scope ch01 --title "Chapter 1"
+sarcinator --project ./my_novel ingest-batch --glob "chapters/*.txt" --scope-mode per_file --on-conflict replace
 
 # 3. Bootstrap a session in one call, or inspect next unit & window
 sarcinator --project ./my_novel --json resume --scope ch01 --compact
@@ -101,6 +105,8 @@ mode = "on_write"
 include_notes_in_target = false
 include_flag_notes_in_target = false
 include_flag_notes_in_bilingual = false
+include_analysis_in_target = false        # Render structured unit.analysis facets in target MD (true by default for workflow="analysis")
+parallel_dir = ""                         # Override side-by-side export dir (defaults to bilingual / parallel / commentary by workflow)
 target_unit_label_attr = ""                 # Optional per-unit heading, e.g. "section" -> ### [1]
 target_summary_kinds = ["introduction"]     # Companion files in exports/target/<id|kind|title>.md
 target_summary_links = true                 # Link companion files below # <Scope Title>

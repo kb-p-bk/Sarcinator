@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import ColumnElement, Connection, and_, delete, exists, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from sarcinator.config.defaults import INITIAL_UNIT_STATUSES, VALID_UNIT_STATUSES
 from sarcinator.db import transaction
 from sarcinator.db.tables import scopes, unit_flags, unit_revisions, units
 from sarcinator.errors import NotFoundError, PermissionDeniedError, ValidationError
@@ -17,8 +18,10 @@ from sarcinator.services._shared import (
     UNIT_BATCH_ALLOWED_KEYS,
     UNIT_BATCH_KEY_HINTS,
     append_revision,
+    flatten_analysis_text,
     json_extract_clauses,
     load_flag_map,
+    normalize_analysis_dict,
     normalize_unit_flags,
     resolve_scope_id,
     utc_now,
@@ -69,6 +72,7 @@ def hydrate_units(
                 source_text=str(r["source_text"]),
                 target_text=str(r["target_text"]) if include_target else "",
                 notes=str(r["notes"]) if include_target else "",
+                analysis=json.loads(str(r["analysis_json"] or "{}")) if include_target else {},
                 status=str(r["status"]),
                 attributes=json.loads(str(r["attributes_json"])),
                 flags=flags_by_unit[uid],
@@ -165,7 +169,7 @@ def build_unit_filter_clauses(
     return clauses
 
 
-TERMINAL_PROGRESS_FLAGS = ("translated", "reviewed", "locked")
+TERMINAL_PROGRESS_FLAGS = ("translated", "edited", "annotated", "reviewed", "locked")
 VALID_UNIT_ORDER_BY = ("seq", "updated_at_desc", "updated_at_asc")
 
 
@@ -476,6 +480,8 @@ def _put_unit_tx(
     *,
     target_text: str | Any = _UNSET,
     notes: str | Any = _UNSET,
+    analysis: dict[str, Any] | Any = _UNSET,
+    merge_analysis: bool = True,
     status: str | Any = _UNSET,
     set_flags: Any = None,
     clear_flags: list[str] | None = None,
@@ -499,19 +505,42 @@ def _put_unit_tx(
 
     old_target = str(row["target_text"])
     old_notes = str(row["notes"])
+    old_analysis_json = str(row["analysis_json"] or "{}")
+    old_analysis_text = str(row["analysis_text"] or "")
     old_status = str(row["status"])
     old_attrs_json = str(row["attributes_json"])
 
     new_target = old_target if target_text is _UNSET else str(target_text)
     new_notes = old_notes if notes is _UNSET else str(notes)
 
+    if analysis is _UNSET:
+        new_analysis_json = old_analysis_json
+        new_analysis_text = old_analysis_text
+        has_nonempty_analysis = bool(json.loads(old_analysis_json))
+    else:
+        existing_analysis = json.loads(old_analysis_json)
+        merged_analysis = normalize_analysis_dict(
+            analysis, existing_analysis, merge=merge_analysis
+        )
+        new_analysis_json = json.dumps(merged_analysis, ensure_ascii=False)
+        new_analysis_text = flatten_analysis_text(merged_analysis)
+        has_nonempty_analysis = bool(merged_analysis)
+
     if status is _UNSET:
-        if target_text is not _UNSET and new_target.strip() and old_status == "untranslated":
+        wrote_content = (
+            (target_text is not _UNSET and bool(new_target.strip()))
+            or (analysis is not _UNSET and has_nonempty_analysis)
+        )
+        if wrote_content and old_status in INITIAL_UNIT_STATUSES:
             new_status = "draft"
         else:
             new_status = old_status
     else:
         new_status = str(status)
+        if new_status not in VALID_UNIT_STATUSES:
+            raise ValidationError(
+                f"Invalid status={new_status!r}; expected one of {VALID_UNIT_STATUSES}"
+            )
 
     if attributes is _UNSET:
         new_attrs_json = old_attrs_json
@@ -531,6 +560,8 @@ def _put_unit_tx(
         .values(
             target_text=new_target,
             notes=new_notes,
+            analysis_json=new_analysis_json,
+            analysis_text=new_analysis_text,
             status=new_status,
             attributes_json=new_attrs_json,
             updated_at=now,
@@ -540,6 +571,7 @@ def _put_unit_tx(
     for field_name, old_v, new_v in (
         ("target_text", old_target, new_target),
         ("notes", old_notes, new_notes),
+        ("analysis_json", old_analysis_json, new_analysis_json),
         ("status", old_status, new_status),
         ("attributes_json", old_attrs_json, new_attrs_json),
     ):
@@ -576,6 +608,8 @@ def put_unit(
     *,
     target_text: str | Any = _UNSET,
     notes: str | Any = _UNSET,
+    analysis: dict[str, Any] | Any = _UNSET,
+    merge_analysis: bool = True,
     status: str | Any = _UNSET,
     set_flags: Any = None,
     clear_flags: list[str] | None = None,
@@ -587,7 +621,7 @@ def put_unit(
     role: str = "admin",
     force_locked: bool = False,
 ) -> Unit:
-    """Update a unit's translation, notes, status, flags, or attributes with revision tracking."""
+    """Update a unit's target_text, notes, structured analysis, status, flags, or attributes with revision tracking."""
     now = utc_now()
     with transaction(conn):
         _put_unit_tx(
@@ -595,6 +629,8 @@ def put_unit(
             unit_id,
             target_text=target_text,
             notes=notes,
+            analysis=analysis,
+            merge_analysis=merge_analysis,
             status=status,
             set_flags=set_flags,
             clear_flags=clear_flags,
@@ -642,6 +678,8 @@ def put_units_batch(
                 uid,
                 target_text=item["target_text"] if item.get("target_text") is not None else _UNSET,
                 notes=item["notes"] if item.get("notes") is not None else _UNSET,
+                analysis=item["analysis"] if item.get("analysis") is not None else _UNSET,
+                merge_analysis=bool(item.get("merge_analysis", True)),
                 status=item["status"] if item.get("status") is not None else _UNSET,
                 set_flags=item.get("set_flags"),
                 clear_flags=item.get("clear_flags"),
@@ -832,6 +870,17 @@ def revert_unit(
             conn,
             unit_id,
             status=target_val or "untranslated",
+            reason=reason,
+            agent_id=agent_id,
+            role=role,
+            force_locked=force_locked,
+        )
+    if field == "analysis_json":
+        return put_unit(
+            conn,
+            unit_id,
+            analysis=json.loads(target_val or "{}"),
+            merge_analysis=False,
             reason=reason,
             agent_id=agent_id,
             role=role,

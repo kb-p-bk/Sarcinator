@@ -55,6 +55,8 @@ units = Table(
     Column("source_text", Text, nullable=False),
     Column("target_text", Text, nullable=False, server_default=""),
     Column("notes", Text, nullable=False, server_default=""),
+    Column("analysis_json", Text, nullable=False, server_default="{}"),
+    Column("analysis_text", Text, nullable=False, server_default=""),
     Column("status", Text, nullable=False, server_default="untranslated"),
     Column("attributes_json", Text, nullable=False, server_default="{}"),
     Column("created_at", Text, nullable=False),

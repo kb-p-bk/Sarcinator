@@ -174,6 +174,8 @@ UNIT_BATCH_ALLOWED_KEYS: frozenset[str] = frozenset(
         "unit_id",
         "target_text",
         "notes",
+        "analysis",
+        "merge_analysis",
         "status",
         "set_flags",
         "clear_flags",
@@ -186,11 +188,71 @@ UNIT_BATCH_KEY_HINTS: dict[str, str] = {
     "id": "unit_id",
     "target": "target_text",
     "note": "notes",
+    "commentary": "analysis",
     "flags": "set_flags",
     "flag": "set_flags",
     "clear_flag": "clear_flags",
     "attrs": "attributes",
 }
+
+
+def _analysis_value_empty(val: Any) -> bool:
+    if val is None:
+        return True
+    if isinstance(val, str):
+        return not val.strip()
+    if isinstance(val, (list, dict, tuple, set)):
+        return len(val) == 0
+    return False
+
+
+def normalize_analysis_dict(
+    incoming: Any,
+    existing: dict[str, Any] | None = None,
+    *,
+    merge: bool = True,
+) -> dict[str, Any]:
+    """Normalize structured unit analysis dict, dropping keys cleared via None/empty values."""
+    if not isinstance(incoming, dict):
+        raise ValidationError("analysis must be a dictionary")
+    out: dict[str, Any] = dict(existing or {}) if merge else {}
+    for raw_k, val in incoming.items():
+        key = str(raw_k).strip()
+        if not key:
+            raise ValidationError("Analysis field key cannot be empty")
+        if _analysis_value_empty(val):
+            out.pop(key, None)
+        else:
+            out[key] = val
+    return out
+
+
+def flatten_analysis_text(analysis: dict[str, Any]) -> str:
+    """Flatten structured analysis dict into searchable FTS5 text."""
+    parts: list[str] = []
+
+    def _walk(prefix: str, val: Any) -> None:
+        if _analysis_value_empty(val):
+            return
+        if isinstance(val, dict):
+            for k, sub in val.items():
+                sub_key = f"{prefix}.{k}" if prefix else str(k)
+                _walk(sub_key, sub)
+        elif isinstance(val, (list, tuple)):
+            scalars: list[str] = []
+            for item in val:
+                if isinstance(item, (dict, list, tuple)):
+                    _walk(prefix, item)
+                elif not _analysis_value_empty(item):
+                    scalars.append(str(item).strip())
+            if scalars:
+                parts.append(f"{prefix}: {', '.join(scalars)}" if prefix else ", ".join(scalars))
+        else:
+            text_val = str(val).strip()
+            parts.append(f"{prefix}: {text_val}" if prefix else text_val)
+
+    _walk("", analysis)
+    return "\n".join(parts)
 
 TERM_BATCH_ALLOWED_KEYS: frozenset[str] = frozenset(
     {

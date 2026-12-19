@@ -16,6 +16,7 @@ def txt_to_bundles(
     title: str = "",
     kind: str = "chapter",
     unit_mode: str = "paragraph",
+    paragraph_break: str = "auto",
     min_chars: int | None = None,
     max_chars: int | None = None,
     unit_pattern: str | None = None,
@@ -36,6 +37,7 @@ def txt_to_bundles(
         units = segment_units(
             normalized,
             unit_mode=unit_mode,
+            paragraph_break=paragraph_break,
             min_chars=min_chars,
             max_chars=max_chars,
             unit_pattern=unit_pattern,
@@ -71,6 +73,7 @@ def txt_to_bundles(
         units = segment_units(
             body,
             unit_mode=unit_mode,
+            paragraph_break=paragraph_break,
             min_chars=min_chars,
             max_chars=max_chars,
             unit_pattern=unit_pattern,

@@ -3,7 +3,7 @@
 ## MCP Tools (Underscore Names)
 
 - **Session & Progress:** `session_resume`, `project_info`, `project_open`, `project_init`, `flag_define`, `flag_list`, `attr_define`, `attr_list`
-- **Scopes & Import:** `scope_upsert`, `scope_list`, `unit_import`, `ingest_text`
+- **Scopes & Import:** `scope_upsert`, `scope_list`, `unit_import`, `ingest_text`, `ingest_batch`
 - **Units, Flags & Revisions:** `unit_get`, `unit_window`, `unit_next`, `unit_list`, `unit_put`, `unit_put_batch`, `unit_flag`, `unit_attr`, `unit_history`, `unit_recent_revisions`, `unit_revert`
 - **Summaries & Entities:** `summary_put`, `summary_get`, `summary_list`, `summary_delete`, `entity_put`, `entity_get`, `entity_list`, `entity_state_add`, `entity_state_list`
 - **Glossary & CJK Scanner:** `term_put`, `term_put_batch`, `term_get`, `term_list`, `term_lock`, `term_scan`
@@ -11,7 +11,7 @@
 
 ## Built-in Unit Flags
 
-- **Progress:** `translated`, `reviewed`, `locked`
+- **Progress:** `translated`, `edited`, `annotated`, `reviewed`, `locked`
 - **Attention / Revisit:** `needs_revisit`, `uncertain_term`, `honorific_check`, `style_polish`, `continuity_check`, `source_typo`
 - Custom flags can be declared at `init`, in `unit_import` (`flag_definitions`), via `flag_define`, or ad-hoc on `unit_put` / `unit_flag`.
 
@@ -27,7 +27,8 @@ sarcinator --project <dir> --json unit window ch01.u0005 --before 5 --after 3 --
 sarcinator --project <dir> --json unit list --flag needs_revisit --compact --paginated --limit 20 --offset 0 --max-chars 20000 --max-text-chars 160
 sarcinator --project <dir> --json unit list --order-by updated_at_desc --limit 10 --compact
 sarcinator --project <dir> --json unit recent-revisions --limit 10
-sarcinator --project <dir> --json unit put ch01.u0005 --target "..." --flag translated --flag needs_revisit --compact
+sarcinator --project <dir> --json unit put ch01.u0005 --target "..." --analysis '{"argument":"...","key_terms":["..."]}' --flag translated --flag needs_revisit --compact
+sarcinator --project <dir> --json ingest-batch --glob "chapters/*.txt" --scope-mode per_file --paragraph-break auto --on-conflict replace
 sarcinator --project <dir> --json unit put-batch --file ./batch_updates.json   # pass --full to disable compact return
 sarcinator --project <dir> --json term put-batch --file ./batch_terms.json     # pass --full to disable compact return
 sarcinator --project <dir> --json unit flag ch01.u0005 --clear needs_revisit --set reviewed
@@ -49,6 +50,8 @@ For inflected languages (Latin, Greek, etc.), `term_put(..., aliases=[...])` sup
 - `mode = "on_write" | "manual"`
 - `include_notes_in_target = true|false` (renders `unit.notes` as `> ` blockquotes in `exports/target/<scope>.md`)
 - `include_flag_notes_in_target = true|false` and `include_flag_notes_in_bilingual = true|false` (surface non-empty flag notes such as `source_typo` / `textual_crux` without duplicating into `unit.notes`; `sarcinator.toml` edits hot-reload automatically on export or `project_info`)
+- `include_analysis_in_target = true|false` and `parallel_dir = ""` (render structured `unit.analysis` facets in target Markdown exports—auto-enabled when `workflow = "analysis"`—and optionally override the side-by-side export directory from `bilingual`/`parallel`/`commentary`)
+- `[analysis].fields = ["argument", "key_terms", "cross_refs"]` (optional display order for structured analysis facets)
 - `target_unit_label_attr = "<attr>"` (renders section/unit headings in target exports)
 - `target_summary_kinds = ["introduction", "translator_approach"]` (exports matching SQLite `summary_put` entries as companion Markdown files next to `exports/target/<scope>.md` without altering the translated scope file or unit counts; named by explicit `summary_id` when not `sum_*`, else unique `kind`, else lowercased `title`)
 - `target_summary_links = true|false` (adds clickable `./<companion>.md` navigation links right below `# <Scope Title>` in `exports/target/<scope>.md`)

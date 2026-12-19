@@ -20,6 +20,7 @@ def md_to_bundles(
     split_headings: bool = False,
     heading_level: int = 1,
     unit_mode: str = "paragraph",
+    paragraph_break: str = "auto",
     min_chars: int | None = None,
     max_chars: int | None = None,
     unit_pattern: str | None = None,
@@ -47,6 +48,7 @@ def md_to_bundles(
         units = segment_units(
             "\n".join(body_lines),
             unit_mode=unit_mode,
+            paragraph_break=paragraph_break,
             min_chars=min_chars,
             max_chars=max_chars,
             unit_pattern=unit_pattern,
@@ -87,6 +89,7 @@ def md_to_bundles(
         units = segment_units(
             "\n".join(sec_lines),
             unit_mode=unit_mode,
+            paragraph_break=paragraph_break,
             min_chars=min_chars,
             max_chars=max_chars,
             unit_pattern=unit_pattern,

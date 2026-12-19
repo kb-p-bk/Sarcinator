@@ -122,10 +122,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--source-lang", required=True, help="Source language code (e.g. ja, zh, ko)")
     p_init.add_argument("--target-lang", required=True, help="Target language code (e.g. en)")
     p_init.add_argument("--name", default="", help="Project display name")
+    p_init.add_argument("--workflow", choices=["translation", "editing", "analysis"], default="translation", help="Project workflow preset (adapts default statuses, flags, placeholders, and parallel export dir)")
+    p_init.add_argument("--analysis-field", action="append", help="Recommended ordered structured analysis facet name (repeatable)")
     p_init.add_argument("--export-mode", choices=["on_write", "manual"], default="on_write")
     p_init.add_argument("--include-notes-in-target", action="store_true", help="Render unit notes in target Markdown exports")
     p_init.add_argument("--include-flag-notes-in-target", action="store_true", help="Render non-empty unit flag notes in target Markdown exports")
-    p_init.add_argument("--include-flag-notes-in-bilingual", action="store_true", help="Render non-empty unit flag notes in bilingual Markdown exports")
+    p_init.add_argument("--include-flag-notes-in-bilingual", action="store_true", help="Render non-empty unit flag notes in bilingual/parallel Markdown exports")
+    p_init.add_argument("--include-analysis-in-target", action="store_true", default=None, help="Render structured unit.analysis facets in target Markdown exports (defaults to true for workflow=analysis)")
+    p_init.add_argument("--parallel-dir", default="", help="Override parallel/bilingual export subdirectory name (defaults to bilingual, parallel, or commentary by workflow)")
     p_init.add_argument("--target-label-attr", default="", help="Optional unit attribute name rendered as heading in target exports")
     p_init.add_argument("--target-summary-kind", action="append", help="Summary kind exported as a companion Markdown file in exports/target/ (repeatable)")
     p_init.add_argument("--inline-target-summary-kind", action="append", help="Summary kind embedded at the top of exports/target/<scope>.md (repeatable)")
@@ -184,7 +188,7 @@ def build_parser() -> argparse.ArgumentParser:
     src_grp.add_argument("--file", help="Path to .json or .jsonl file")
     src_grp.add_argument("--stdin", action="store_true", help="Read JSON or JSONL from stdin")
     p_imp.add_argument("--jsonl", action="store_true", help="Parse stdin as JSONL")
-    p_imp.add_argument("--on-conflict", choices=["error", "skip", "update"], default="error")
+    p_imp.add_argument("--on-conflict", choices=["error", "skip", "update", "replace"], default="error")
     p_imp.add_argument("--overwrite-target", action="store_true")
     p_imp.add_argument("--no-auto-define-flags", action="store_true")
 
@@ -195,6 +199,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ing.add_argument("--title", default="")
     p_ing.add_argument("--format", choices=["auto", "txt", "md"], default="auto")
     p_ing.add_argument("--mode", choices=["paragraph", "line", "char_budget", "whole"], default="paragraph")
+    p_ing.add_argument("--paragraph-break", choices=["auto", "double", "single"], default="auto")
     p_ing.add_argument("--min-chars", type=int, default=None)
     p_ing.add_argument("--max-chars", type=int, default=None)
     p_ing.add_argument("--split-headings", action="store_true")
@@ -203,7 +208,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_ing.add_argument("--unit-pattern", default=None, help="Regex marking unit boundaries (supports named groups as unit attributes)")
     p_ing.add_argument("--flag", action="append")
     p_ing.add_argument("--attr", action="append")
-    p_ing.add_argument("--on-conflict", choices=["error", "skip", "update"], default="error")
+    p_ing.add_argument("--on-conflict", choices=["error", "skip", "update", "replace"], default="error")
+
+    # ingest-batch
+    p_ingb = sub.add_parser("ingest-batch", help="Ingest multiple .txt/.md files in a single transaction")
+    p_ingb.add_argument("--file", dest="files", action="append", help="File path to ingest (repeatable)")
+    p_ingb.add_argument("--glob", dest="glob_pattern", default=None, help="Glob pattern of files to ingest (e.g. 'chapters/*.txt')")
+    p_ingb.add_argument("--scope-mode", choices=["per_file", "single_scope"], default="per_file")
+    p_ingb.add_argument("--scope", default=None, help="Target scope slug (required for single_scope, optional prefix for per_file)")
+    p_ingb.add_argument("--format", choices=["auto", "txt", "md"], default="auto")
+    p_ingb.add_argument("--mode", choices=["paragraph", "line", "char_budget", "whole"], default="paragraph")
+    p_ingb.add_argument("--paragraph-break", choices=["auto", "double", "single"], default="auto")
+    p_ingb.add_argument("--min-chars", type=int, default=None)
+    p_ingb.add_argument("--max-chars", type=int, default=None)
+    p_ingb.add_argument("--split-headings", action="store_true")
+    p_ingb.add_argument("--heading-level", type=int, default=1)
+    p_ingb.add_argument("--chapter-pattern", default=None)
+    p_ingb.add_argument("--unit-pattern", default=None)
+    p_ingb.add_argument("--flag", action="append")
+    p_ingb.add_argument("--attr", action="append")
+    p_ingb.add_argument("--on-conflict", choices=["error", "skip", "update", "replace"], default="error")
 
     # unit
     p_unit = sub.add_parser("unit", help="Read, translate, window, flag, and revert units")
@@ -246,6 +270,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_up.add_argument("unit_id")
     p_up.add_argument("--target", default=None)
     p_up.add_argument("--notes", default=None)
+    p_up.add_argument("--analysis", default=None, help="JSON object of structured analysis facets")
+    p_up.add_argument("--no-merge-analysis", action="store_true", help="Replace existing unit analysis rather than merging")
     p_up.add_argument("--status", default=None)
     p_up.add_argument("--flag", action="append", help="Set flag 'name' or 'name=value'")
     p_up.add_argument("--clear-flag", action="append")
@@ -404,7 +430,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_su = sub_srch.add_parser("units")
     p_su.add_argument("query")
-    p_su.add_argument("--field", action="append", choices=["source", "target", "notes"])
+    p_su.add_argument("--field", action="append", choices=["source", "target", "notes", "analysis"])
     p_su.add_argument("--scope", default=None)
     p_su.add_argument("--flag", default=None)
     p_su.add_argument("--without-flag", default=None)
@@ -497,12 +523,16 @@ def _dispatch(args: argparse.Namespace) -> Any:
             source_lang=args.source_lang,
             target_lang=args.target_lang,
             project_name=args.name,
+            workflow=args.workflow,
             extra_flags=extra_flags,
             extra_attrs=extra_attrs,
+            analysis_fields=args.analysis_field,
             export_mode=args.export_mode,
             include_notes_in_target=args.include_notes_in_target,
             include_flag_notes_in_target=args.include_flag_notes_in_target,
             include_flag_notes_in_bilingual=args.include_flag_notes_in_bilingual,
+            include_analysis_in_target=args.include_analysis_in_target,
+            parallel_dir=args.parallel_dir,
             target_unit_label_attr=args.target_label_attr,
             target_summary_kinds=args.target_summary_kind,
             inline_target_summary_kinds=args.inline_target_summary_kind,
@@ -542,6 +572,7 @@ def _dispatch(args: argparse.Namespace) -> Any:
             transport=args.transport,
             host=args.host,
             port=args.port,
+            pinned=(args.project is not None),
         )
         return None
 
@@ -667,6 +698,27 @@ def _dispatch(args: argparse.Namespace) -> Any:
             title=args.title,
             file_format=args.format,
             mode=args.mode,
+            paragraph_break=args.paragraph_break,
+            min_chars=args.min_chars,
+            max_chars=args.max_chars,
+            split_headings=args.split_headings,
+            heading_level=args.heading_level,
+            chapter_pattern=args.chapter_pattern,
+            unit_pattern=args.unit_pattern,
+            default_flags=_parse_flag_spec(args.flag),
+            default_attributes=_parse_kv(args.attr) or None,
+            on_conflict=args.on_conflict,
+        )
+
+    if args.command == "ingest-batch":
+        return gw.ingest_batch(
+            paths=args.files,
+            glob_pattern=args.glob_pattern,
+            scope_mode=args.scope_mode,
+            scope=args.scope,
+            file_format=args.format,
+            mode=args.mode,
+            paragraph_break=args.paragraph_break,
             min_chars=args.min_chars,
             max_chars=args.max_chars,
             split_headings=args.split_headings,
@@ -725,10 +777,15 @@ def _dispatch(args: argparse.Namespace) -> Any:
                 max_text_chars=args.max_text_chars,
             )
         if args.subcommand == "put":
+            analysis_arg = (
+                json.loads(args.analysis) if args.analysis is not None else _UNSET
+            )
             return gw.unit_put(
                 args.unit_id,
                 target_text=_UNSET if args.target is None else args.target,
                 notes=_UNSET if args.notes is None else args.notes,
+                analysis=analysis_arg,
+                merge_analysis=not args.no_merge_analysis,
                 status=_UNSET if args.status is None else args.status,
                 set_flags=_parse_flag_spec(args.flag),
                 clear_flags=args.clear_flag,
@@ -867,7 +924,7 @@ def _dispatch(args: argparse.Namespace) -> Any:
             )
             return gw.search_units(
                 args.query,
-                fields=args.field or ("source", "target", "notes"),
+                fields=args.field or ("source", "target", "notes", "analysis"),
                 return_fields=return_fields_arg,
                 scope=args.scope,
                 flag=args.flag,

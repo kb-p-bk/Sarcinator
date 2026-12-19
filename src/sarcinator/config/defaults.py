@@ -2,11 +2,60 @@
 
 from __future__ import annotations
 
+from sarcinator.errors import ValidationError
 from sarcinator.models import FlagDefinition
 
 CONFIG_FILENAME = "sarcinator.toml"
 STATE_DIRNAME = ".sarcinator"
 DB_FILENAME = "sarcinator.db"
+
+VALID_WORKFLOWS = ("translation", "editing", "analysis")
+INITIAL_UNIT_STATUSES = ("untranslated", "unedited", "unannotated")
+VALID_UNIT_STATUSES = (
+    "untranslated",
+    "unedited",
+    "unannotated",
+    "draft",
+    "translated",
+    "edited",
+    "annotated",
+    "reviewed",
+    "locked",
+)
+
+WORKFLOW_PRESETS: dict[str, dict[str, str]] = {
+    "translation": {
+        "initial_status": "untranslated",
+        "done_flag": "translated",
+        "placeholder_label": "Untranslated",
+        "parallel_dir": "bilingual",
+        "target_label": "Target",
+    },
+    "editing": {
+        "initial_status": "unedited",
+        "done_flag": "edited",
+        "placeholder_label": "Unedited",
+        "parallel_dir": "parallel",
+        "target_label": "Edited",
+    },
+    "analysis": {
+        "initial_status": "unannotated",
+        "done_flag": "annotated",
+        "placeholder_label": "Unannotated",
+        "parallel_dir": "commentary",
+        "target_label": "Commentary",
+    },
+}
+
+
+def get_workflow_preset(workflow: str = "translation") -> dict[str, str]:
+    """Return status/flag/export naming defaults for the configured project workflow."""
+    clean = (workflow or "translation").strip().lower()
+    if clean not in WORKFLOW_PRESETS:
+        raise ValidationError(
+            f"Invalid workflow={workflow!r}; expected one of {VALID_WORKFLOWS}"
+        )
+    return WORKFLOW_PRESETS[clean]
 
 DEFAULT_ROLES: dict[str, list[str]] = {
     "admin": ["*"],
@@ -59,6 +108,18 @@ DEFAULT_FLAGS: list[FlagDefinition] = [
     FlagDefinition(
         name="translated",
         description="Unit has a target translation",
+        value_type="bool",
+        category="progress",
+    ),
+    FlagDefinition(
+        name="edited",
+        description="Unit has an edited target revision",
+        value_type="bool",
+        category="progress",
+    ),
+    FlagDefinition(
+        name="annotated",
+        description="Unit has structured analysis or commentary",
         value_type="bool",
         category="progress",
     ),
