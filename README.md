@@ -226,7 +226,7 @@ sarcinator --project ./my_novel --role editor mcp --transport streamable-http --
 
 ### Agent Skill (`SKILL.md`)
 
-A workspace skill is included at `.agents/skills/sarcinator/SKILL.md` (with detailed CLI/tool examples in `.agents/skills/sarcinator/references/cli_and_tools.md`, and also exposed directly by the MCP server as `sarcinator://skill` and `sarcinator://skill/cli_and_tools` resources) to guide agents on composing `session_resume`, `unit_window`, `term_scan`, `summary_put` (`handoff` / `lookahead` / `recap` / `style`), and revisit flags across both MCP and CLI modes.
+A workspace skill is included at `.agents/skills/sarcinator/SKILL.md` (with detailed CLI/tool examples in `.agents/skills/sarcinator/references/cli_and_tools.md`, and also exposed directly by the MCP server as `sarcinator://skill` and `sarcinator://skill/cli-and-tools` resources) to guide agents on composing `session_resume`, `unit_window`, `term_scan`, `summary_put` (`handoff` / `lookahead` / `recap` / `style`), paginated `unit_list`/`search_units` sweeps, and revisit flags across both MCP and CLI modes.
 
 ## Optional API-Key Runner & Semantic Search
 
