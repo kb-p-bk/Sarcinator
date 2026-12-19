@@ -56,15 +56,16 @@ def _collect_flag_note_lines(u: Unit) -> list[str]:
     return out
 
 
-def _format_inline_summary(summary: Summary) -> str:
+def _format_inline_summary(summary: Summary, *, base_level: int = 2) -> str:
     body = summary.content.strip()
     stripped = body.lstrip()
+    prefix = "#" * base_level
     if stripped.startswith("# "):
-        return "## " + stripped[2:]
+        return f"{prefix} " + stripped[2:]
     if stripped.startswith("## "):
-        return body
+        return (f"{prefix} " + stripped[3:]) if base_level != 2 else body
     heading = summary.title.strip() or summary.kind.replace("_", " ").title()
-    return f"## {heading}\n\n{body}"
+    return f"{prefix} {heading}\n\n{body}"
 
 
 def _slugify_gfm(text: str, seen_counts: dict[str, int], seen_slugs: set[str]) -> str:
@@ -126,35 +127,23 @@ def _format_toc_block(
     return toc_lines
 
 
-def render_scope_target_md(
-    scope: Scope,
+def _prepare_target_units(
     units: list[Unit],
     *,
-    include_notes: bool = False,
-    include_flag_notes: bool = False,
-    include_analysis: bool = False,
-    analysis_fields: list[str] | None = None,
-    placeholder_label: str = "Untranslated",
-    unit_label_attr: str = "",
-    companion_links: list[tuple[str, str]] | None = None,
-    inline_summaries: list[Summary] | None = None,
-    section_headings: dict[str, list[tuple[int, str]]] | None = None,
-    section_breaks: bool = False,
-    heading_attr: str = "",
-    break_flag: str = "",
-    toc: bool = False,
-    toc_collapsible: bool = False,
-    toc_title: str = "Contents",
-) -> str:
-    """Render target-language reading Markdown for a scope, including optional TOC, headings, breaks, links, summaries, labels, notes, and analysis."""
-    heading = scope.title or scope.slug
+    include_analysis: bool,
+    placeholder_label: str,
+    unit_label_attr: str,
+    section_headings: dict[str, list[tuple[int, str]]] | None,
+    section_breaks: bool,
+    heading_attr: str,
+    break_flag: str,
+    heading_shift: int = 0,
+) -> list[tuple[Unit, list[tuple[int, str]], str, bool, str, str]]:
     prev_heading_attr_val: str | None = None
-    prepared_units: list[
-        tuple[Unit, list[tuple[int, str]], str, bool, str, str]
-    ] = []
+    prepared: list[tuple[Unit, list[tuple[int, str]], str, bool, str, str]] = []
     for idx, u in enumerate(units):
         u_headings = [
-            (lvl, title.strip())
+            (min(lvl + heading_shift, 5), title.strip())
             for lvl, title in (section_headings.get(u.id, []) if section_headings else [])
             if title.strip()
         ]
@@ -182,7 +171,91 @@ def render_scope_target_md(
             label = str(u.attributes[unit_label_attr]).strip()
             if label and not body.startswith(f"[{label}]"):
                 unit_label = label
-        prepared_units.append((u, u_headings, attr_heading, emit_break, unit_label, body))
+        prepared.append((u, u_headings, attr_heading, emit_break, unit_label, body))
+    return prepared
+
+
+def _append_unit_block(
+    lines: list[str],
+    item: tuple[Unit, list[tuple[int, str]], str, bool, str, str],
+    *,
+    include_notes: bool,
+    include_flag_notes: bool,
+    include_analysis: bool,
+    analysis_fields: list[str] | None,
+    attr_heading_level: int = 2,
+    unit_label_level: int = 3,
+) -> None:
+    u, u_headings, attr_heading, emit_break, unit_label, body = item
+    if emit_break:
+        lines.append("---")
+        lines.append("")
+    for level, title in u_headings:
+        lines.append(f"{'#' * level} {title}")
+        lines.append("")
+    if attr_heading:
+        lines.append(f"{'#' * attr_heading_level} {attr_heading}")
+        lines.append("")
+    if unit_label:
+        lines.append(f"{'#' * unit_label_level} [{unit_label}]")
+        lines.append("")
+    if body:
+        lines.append(body)
+    note_lines: list[str] = []
+    if include_notes and u.notes.strip():
+        note_lines.extend(u.notes.strip().splitlines())
+    if include_analysis and u.analysis:
+        analysis_lines = _format_analysis_lines(u.analysis, analysis_fields)
+        if analysis_lines:
+            if note_lines:
+                note_lines.append("")
+            note_lines.extend(analysis_lines)
+    if include_flag_notes:
+        flag_lines = _collect_flag_note_lines(u)
+        if flag_lines:
+            if note_lines:
+                note_lines.append("")
+            note_lines.extend(flag_lines)
+    if note_lines:
+        if body:
+            lines.append("")
+        for note_line in note_lines:
+            lines.append(f"> {note_line}" if note_line.strip() else ">")
+    lines.append("")
+
+
+def render_scope_target_md(
+    scope: Scope,
+    units: list[Unit],
+    *,
+    include_notes: bool = False,
+    include_flag_notes: bool = False,
+    include_analysis: bool = False,
+    analysis_fields: list[str] | None = None,
+    placeholder_label: str = "Untranslated",
+    unit_label_attr: str = "",
+    companion_links: list[tuple[str, str]] | None = None,
+    inline_summaries: list[Summary] | None = None,
+    section_headings: dict[str, list[tuple[int, str]]] | None = None,
+    section_breaks: bool = False,
+    heading_attr: str = "",
+    break_flag: str = "",
+    toc: bool = False,
+    toc_collapsible: bool = False,
+    toc_title: str = "Contents",
+) -> str:
+    """Render target-language reading Markdown for a scope, including optional TOC, headings, breaks, links, summaries, labels, notes, and analysis."""
+    heading = scope.title or scope.slug
+    prepared_units = _prepare_target_units(
+        units,
+        include_analysis=include_analysis,
+        placeholder_label=placeholder_label,
+        unit_label_attr=unit_label_attr,
+        section_headings=section_headings,
+        section_breaks=section_breaks,
+        heading_attr=heading_attr,
+        break_flag=break_flag,
+    )
 
     has_toc_headings = any(u_h or attr_h for _, u_h, attr_h, _, _, _ in prepared_units)
     inline_blocks = [_format_inline_summary(s) for s in (inline_summaries or [])]
@@ -228,42 +301,130 @@ def render_scope_target_md(
         if units:
             lines.append("---")
             lines.append("")
-    for u, u_headings, attr_heading, emit_break, unit_label, body in prepared_units:
-        if emit_break:
+    for item in prepared_units:
+        _append_unit_block(
+            lines,
+            item,
+            include_notes=include_notes,
+            include_flag_notes=include_flag_notes,
+            include_analysis=include_analysis,
+            analysis_fields=analysis_fields,
+        )
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def render_combined_target_md(
+    project_title: str,
+    sections: list[dict[str, Any]],
+    *,
+    include_notes: bool = False,
+    include_flag_notes: bool = False,
+    include_analysis: bool = False,
+    analysis_fields: list[str] | None = None,
+    placeholder_label: str = "Untranslated",
+    unit_label_attr: str = "",
+    companion_links: list[tuple[str, str]] | None = None,
+    global_inline_summaries: list[Summary] | None = None,
+    section_breaks: bool = False,
+    heading_attr: str = "",
+    break_flag: str = "",
+    toc: bool = False,
+    toc_collapsible: bool = False,
+    toc_title: str = "Contents",
+) -> str:
+    """Render one combined target-language Markdown document concatenating ordered scopes."""
+    doc_heading = project_title.strip() or "Export"
+    global_inline_blocks = [_format_inline_summary(s, base_level=2) for s in (global_inline_summaries or [])]
+
+    prepared_sections: list[tuple[str, list[str], list[tuple[Unit, list[tuple[int, str]], str, bool, str, str]]]] = []
+    for sec in sections:
+        sc: Scope = sec["scope"]
+        sec_heading = (sc.title or sc.slug).strip()
+        sec_inline_blocks = [
+            _format_inline_summary(s, base_level=3)
+            for s in (sec.get("inline_summaries") or [])
+        ]
+        prep = _prepare_target_units(
+            sec["units"],
+            include_analysis=include_analysis,
+            placeholder_label=placeholder_label,
+            unit_label_attr=unit_label_attr,
+            section_headings=sec.get("section_headings"),
+            section_breaks=section_breaks,
+            heading_attr=heading_attr,
+            break_flag=break_flag,
+            heading_shift=1,
+        )
+        prepared_sections.append((sec_heading, sec_inline_blocks, prep))
+
+    toc_entries: list[tuple[int, str, str]] = []
+    if toc and prepared_sections:
+        seen_counts: dict[str, int] = {}
+        seen_slugs: set[str] = set()
+        _slugify_gfm(doc_heading, seen_counts, seen_slugs)
+        if not toc_collapsible and toc_title.strip():
+            _slugify_gfm(toc_title.strip(), seen_counts, seen_slugs)
+        for block in global_inline_blocks:
+            _register_inline_headings(block, seen_counts, seen_slugs)
+        for sec_heading, sec_inline_blocks, prep in prepared_sections:
+            sec_slug = _slugify_gfm(sec_heading, seen_counts, seen_slugs)
+            toc_entries.append((2, sec_heading, sec_slug))
+            for block in sec_inline_blocks:
+                _register_inline_headings(block, seen_counts, seen_slugs)
+            for _, u_headings, attr_heading, _, unit_label, _ in prep:
+                for level, title in u_headings:
+                    slug = _slugify_gfm(title, seen_counts, seen_slugs)
+                    toc_entries.append((level, title, slug))
+                if attr_heading:
+                    slug = _slugify_gfm(attr_heading, seen_counts, seen_slugs)
+                    toc_entries.append((3, attr_heading, slug))
+                if unit_label:
+                    _slugify_gfm(f"[{unit_label}]", seen_counts, seen_slugs)
+
+    lines: list[str] = [f"# {doc_heading}", ""]
+    if companion_links:
+        for label, filename in companion_links:
+            lines.append(f"- [{label}](./{filename})")
+        lines.append("")
+    if toc_entries:
+        lines.extend(
+            _format_toc_block(
+                toc_entries, collapsible=toc_collapsible, title=toc_title
+            )
+        )
+        lines.append("")
+        if not global_inline_blocks and prepared_sections:
             lines.append("---")
             lines.append("")
-        for level, title in u_headings:
-            lines.append(f"{'#' * level} {title}")
+    if global_inline_blocks:
+        for block in global_inline_blocks:
+            lines.append(block)
             lines.append("")
-        if attr_heading:
-            lines.append(f"## {attr_heading}")
+        if prepared_sections:
+            lines.append("---")
             lines.append("")
-        if unit_label:
-            lines.append(f"### [{unit_label}]")
+
+    for idx, (sec_heading, sec_inline_blocks, prep) in enumerate(prepared_sections):
+        if idx > 0:
+            lines.append("---")
             lines.append("")
-        if body:
-            lines.append(body)
-        note_lines: list[str] = []
-        if include_notes and u.notes.strip():
-            note_lines.extend(u.notes.strip().splitlines())
-        if include_analysis and u.analysis:
-            analysis_lines = _format_analysis_lines(u.analysis, analysis_fields)
-            if analysis_lines:
-                if note_lines:
-                    note_lines.append("")
-                note_lines.extend(analysis_lines)
-        if include_flag_notes:
-            flag_lines = _collect_flag_note_lines(u)
-            if flag_lines:
-                if note_lines:
-                    note_lines.append("")
-                note_lines.extend(flag_lines)
-        if note_lines:
-            if body:
-                lines.append("")
-            for note_line in note_lines:
-                lines.append(f"> {note_line}" if note_line.strip() else ">")
+        lines.append(f"## {sec_heading}")
         lines.append("")
+        for block in sec_inline_blocks:
+            lines.append(block)
+            lines.append("")
+        for item in prep:
+            _append_unit_block(
+                lines,
+                item,
+                include_notes=include_notes,
+                include_flag_notes=include_flag_notes,
+                include_analysis=include_analysis,
+                analysis_fields=analysis_fields,
+                attr_heading_level=3,
+                unit_label_level=4,
+            )
+
     return "\n".join(lines).rstrip() + "\n"
 
 

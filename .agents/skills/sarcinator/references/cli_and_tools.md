@@ -62,6 +62,7 @@ For inflected languages (Latin, Greek, etc.), `term_put(..., aliases=[...])` sup
 - `target_break_flag = "<flag>"` (emits `---` above any unit carrying that flag with a truthy value after earlier units, deduplicated with `target_section_breaks`)
 - `target_toc = true|false` (when `target_section_heading_kinds` or `target_heading_attr` emits headings, prepends a nested GFM/VS Code anchor Table of Contents under `# <Scope Title>` / `target_summary_links`)
 - `target_toc_collapsible = true|false` and `target_toc_title = "Contents"` (wraps the TOC in `<details><summary>...</summary>...</details>` when collapsible, or renders `## <target_toc_title>` otherwise)
+- `target_combined_file = "book.md"` (concatenates all ordered scopes into a single Markdown file `exports/target/<filename>` with `# <Project Title>`, `## <Scope Title>` chapters, nested TOC, and anchored/attributed subheadings while keeping per-scope SQLite tracking and exports intact)
 
 ## Canonical JSON Import Shape
 

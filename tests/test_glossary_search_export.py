@@ -877,4 +877,97 @@ def test_target_toc_nested_gfm_slugs_and_collapsible(tmp_path: Path) -> None:
         ctx.close()
 
 
+def test_target_combined_file_multi_scope_export_with_toc(tmp_path: Path) -> None:
+    gw = WorkbenchGateway(None, role="admin")
+    info = gw.project_init(
+        str(tmp_path),
+        source_lang="en",
+        target_lang="en",
+        project_name="Year 027-036",
+        workflow="editing",
+        target_section_heading_kinds=["recap"],
+        target_section_breaks=True,
+        target_toc=True,
+        target_toc_collapsible=True,
+        target_toc_title="Contents",
+        target_combined_file="chapter.md",
+    )
+    assert info["project"]["export"]["target_combined_file"] == "chapter.md"
+
+    gw.unit_import(
+        [
+            {
+                "scope": {"slug": "027_045", "title": "Year Header", "seq": 1},
+                "units": [
+                    {
+                        "seq": 1,
+                        "source_text": "Year 1819.",
+                        "target_text": "Year 1819 (Revised).",
+                        "status": "edited",
+                    }
+                ],
+            },
+            {
+                "scope": {"slug": "028_047", "title": "Section 1", "seq": 2},
+                "units": [
+                    {
+                        "seq": 1,
+                        "source_text": "Opening text.",
+                        "target_text": "Edited opening text.",
+                        "status": "edited",
+                    },
+                    {
+                        "seq": 2,
+                        "source_text": "Second beat.",
+                        "target_text": "Edited second beat.",
+                        "status": "edited",
+                    },
+                ],
+            },
+        ]
+    )
+
+    gw.summary_put(
+        kind="recap",
+        scope="028_047",
+        title="Key Turning Point",
+        content="Section shift.",
+        start_unit_id="028_047.u0002",
+    )
+
+    combined_path = tmp_path / "exports" / "target" / "chapter.md"
+    assert combined_path.is_file()
+    combined_md = combined_path.read_text(encoding="utf-8")
+    assert combined_md == (
+        "# Year 027-036\n\n"
+        "<details>\n"
+        "<summary>Contents</summary>\n\n"
+        "- [Year Header](#year-header)\n"
+        "- [Section 1](#section-1)\n"
+        "  - [Key Turning Point](#key-turning-point)\n\n"
+        "</details>\n\n"
+        "---\n\n"
+        "## Year Header\n\n"
+        "Year 1819 (Revised).\n\n"
+        "---\n\n"
+        "## Section 1\n\n"
+        "Edited opening text.\n\n"
+        "---\n\n"
+        "### Key Turning Point\n\n"
+        "Edited second beat.\n"
+    )
+
+    # Individual per-scope target & parallel exports remain intact too
+    assert (tmp_path / "exports" / "target" / "027_045.md").is_file()
+    assert (tmp_path / "exports" / "target" / "028_047.md").is_file()
+    assert (tmp_path / "exports" / "parallel" / "028_047.md").is_file()
+
+    # Live unit edit refreshes exports/target/chapter.md automatically
+    gw.unit_put("027_045.u0001", target_text="Year 1819 (Final).")
+    refreshed = combined_path.read_text(encoding="utf-8")
+    assert "Year 1819 (Final)." in refreshed
+    gw.ctx.close()
+
+
+
 

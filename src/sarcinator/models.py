@@ -112,6 +112,7 @@ class ExportConfig:
     target_toc: bool = False
     target_toc_collapsible: bool = False
     target_toc_title: str = "Contents"
+    target_combined_file: str = ""
 
 
 @dataclass(slots=True)

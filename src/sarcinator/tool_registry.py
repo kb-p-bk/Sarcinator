@@ -93,6 +93,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
         target_toc: bool = False,
         target_toc_collapsible: bool = False,
         target_toc_title: str = "Contents",
+        target_combined_file: str = "",
         flags: list[str | dict[str, Any]] | None = None,
         attributes: list[str | dict[str, Any]] | None = None,
         overwrite: bool = False,
@@ -122,6 +123,7 @@ def build_gateway_tools(gw: WorkbenchGateway) -> list[RegisteredTool]:
             target_toc=target_toc,
             target_toc_collapsible=target_toc_collapsible,
             target_toc_title=target_toc_title,
+            target_combined_file=target_combined_file,
             flags=flags,  # type: ignore[arg-type]
             attributes=attributes,  # type: ignore[arg-type]
             overwrite=overwrite,

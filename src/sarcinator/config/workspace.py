@@ -145,6 +145,7 @@ def init_project(
     target_toc: bool = False,
     target_toc_collapsible: bool = False,
     target_toc_title: str = "Contents",
+    target_combined_file: str = "",
     overwrite: bool = False,
 ) -> ProjectContext:
     """Initialize a new Sarcinator project in root."""
@@ -198,6 +199,7 @@ def init_project(
             target_toc=target_toc,
             target_toc_collapsible=target_toc_collapsible,
             target_toc_title=target_toc_title.strip() if target_toc_title is not None else "Contents",
+            target_combined_file=target_combined_file.strip(),
         ),
         roles={k: list(v) for k, v in DEFAULT_ROLES.items()},
         flags=flags,

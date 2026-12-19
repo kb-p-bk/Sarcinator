@@ -455,6 +455,7 @@ class WorkbenchGateway:
         target_toc: bool = False,
         target_toc_collapsible: bool = False,
         target_toc_title: str = "Contents",
+        target_combined_file: str = "",
         flags: list[FlagDefinition | dict[str, Any] | str] | None = None,
         attributes: list[AttrDefinition | dict[str, Any] | str] | None = None,
         overwrite: bool = False,
@@ -524,6 +525,7 @@ class WorkbenchGateway:
             target_toc=target_toc,
             target_toc_collapsible=target_toc_collapsible,
             target_toc_title=target_toc_title,
+            target_combined_file=target_combined_file,
             overwrite=overwrite,
         )
         if activate:
@@ -596,6 +598,7 @@ class WorkbenchGateway:
                     "target_toc": ctx.config.export.target_toc,
                     "target_toc_collapsible": ctx.config.export.target_toc_collapsible,
                     "target_toc_title": ctx.config.export.target_toc_title,
+                    "target_combined_file": ctx.config.export.target_combined_file,
                 },
             },
             "role": role_block,
@@ -1854,8 +1857,10 @@ class WorkbenchGateway:
                 if scope:
                     s = get_scope(conn, scope)
                     written.extend(self.projector.export_scope(conn, s.id))
+                    written.extend(self.projector.export_combined_target(conn))
                 if glossary:
                     written.extend(self.projector.export_glossary(conn))
                 if memory:
                     written.extend(self.projector.export_memory(conn))
+                    written.extend(self.projector.export_combined_target(conn))
         return {"files": [str(p) for p in written], "count": len(written)}

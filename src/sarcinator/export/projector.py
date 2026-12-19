@@ -17,6 +17,7 @@ from sarcinator.export.json_exp import (
     to_json_text,
 )
 from sarcinator.export.markdown import (
+    render_combined_target_md,
     render_glossary_md,
     render_memory_md,
     render_scope_bilingual_md,
@@ -295,12 +296,98 @@ class ExportProjector:
             )
         ]
 
+    def export_combined_target(self, conn: Connection) -> list[Path]:
+        """Export a single combined target Markdown file concatenating ordered scopes."""
+        self._sync_config()
+        raw_name = self.ctx.config.export.target_combined_file.strip()
+        if not raw_name or "md_target" not in self.formats:
+            return []
+        safe_name = Path(raw_name).name
+        if not safe_name.lower().endswith(".md"):
+            safe_name = f"{safe_name}.md"
+        preset = get_workflow_preset(self.ctx.config.workflow)
+        scopes_ordered = list_scopes(conn)
+        need_summaries = bool(
+            self.ctx.config.export.inline_target_summary_kinds
+            or self.ctx.config.export.target_section_heading_kinds
+            or (
+                self.ctx.config.export.target_summary_links
+                and self.ctx.config.export.target_summary_kinds
+            )
+        )
+        all_summaries = list_summaries(conn, limit=1_000_000) if need_summaries else []
+        global_inline_sums = (
+            self._select_inline_summaries(all_summaries, "__combined__")
+            if all_summaries
+            else []
+        )
+        global_inline_sums = [s for s in global_inline_sums if s.scope_id is None]
+
+        companion_links: list[tuple[str, str]] = []
+        if self.ctx.config.export.target_summary_links and all_summaries:
+            inlined_ids = {s.id for s in global_inline_sums}
+            planned = self._plan_companion_summaries(
+                all_summaries, self._scopes_by_id(conn)
+            )
+            for s, stem in planned:
+                if s.id in inlined_ids:
+                    continue
+                label = s.title.strip() or s.kind.replace("_", " ").title()
+                companion_links.append((label, f"{stem}.md"))
+
+        sections: list[dict[str, object]] = []
+        for sc in scopes_ordered:
+            sc_units = list_units(conn, scope=sc.id, limit=1_000_000)
+            sc_inline = [
+                s
+                for s in (
+                    self._select_inline_summaries(all_summaries, sc.id)
+                    if all_summaries
+                    else []
+                )
+                if s.scope_id == sc.id
+            ]
+            sc_headings = (
+                self._select_section_headings(all_summaries, sc.id)
+                if all_summaries
+                else {}
+            )
+            sections.append(
+                {
+                    "scope": sc,
+                    "units": sc_units,
+                    "inline_summaries": sc_inline,
+                    "section_headings": sc_headings,
+                }
+            )
+
+        rendered = render_combined_target_md(
+            self.ctx.config.project_name or self.ctx.root.name,
+            sections,
+            include_notes=self.ctx.config.export.include_notes_in_target,
+            include_flag_notes=self.ctx.config.export.include_flag_notes_in_target,
+            include_analysis=self.ctx.config.export.include_analysis_in_target,
+            analysis_fields=self.ctx.config.analysis_fields,
+            placeholder_label=preset["placeholder_label"],
+            unit_label_attr=self.ctx.config.export.target_unit_label_attr,
+            companion_links=companion_links or None,
+            global_inline_summaries=global_inline_sums or None,
+            section_breaks=self.ctx.config.export.target_section_breaks,
+            heading_attr=self.ctx.config.export.target_heading_attr,
+            break_flag=self.ctx.config.export.target_break_flag,
+            toc=self.ctx.config.export.target_toc,
+            toc_collapsible=self.ctx.config.export.target_toc_collapsible,
+            toc_title=self.ctx.config.export.target_toc_title,
+        )
+        return [_write_text(self.output_dir / "target" / safe_name, rendered)]
+
     def export_all(self, conn: Connection) -> list[Path]:
         """Materialize all scopes, glossary, summaries/entities, and project metadata."""
         self._sync_config()
         written: list[Path] = []
         for scope in list_scopes(conn):
             written.extend(self.export_scope(conn, scope.id))
+        written.extend(self.export_combined_target(conn))
         written.extend(self.export_glossary(conn))
         written.extend(self.export_memory(conn))
         written.extend(self.export_project_meta(conn))
@@ -338,6 +425,10 @@ class ExportProjector:
                 for sc in list_scopes(conn):
                     if sc.id not in already:
                         written.extend(self.export_scope(conn, sc.id))
+        if self.ctx.config.export.target_combined_file.strip() and (
+            scope_ids or memory or project_meta
+        ):
+            written.extend(self.export_combined_target(conn))
         if project_meta:
             written.extend(self.export_project_meta(conn))
         return written

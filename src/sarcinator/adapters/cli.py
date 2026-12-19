@@ -141,6 +141,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--target-toc", action="store_true", help="Prepend a Table of Contents with nested anchor links in exports/target/<scope>.md")
     p_init.add_argument("--target-toc-collapsible", action="store_true", help="Wrap the target Table of Contents in a collapsible <details> block")
     p_init.add_argument("--target-toc-title", default="Contents", help="Title for the target Table of Contents heading or <summary> block")
+    p_init.add_argument("--target-combined-file", default="", help="Optional combined Markdown filename in exports/target/ concatenating all scopes in order (e.g. 'book.md')")
     p_init.add_argument("--flag", action="append", help="Custom flag spec 'name[:description]'")
     p_init.add_argument("--attr", action="append", help="Custom attr spec 'name[:type[:default]]'")
     p_init.add_argument("--overwrite", action="store_true")
@@ -544,6 +545,7 @@ def _dispatch(args: argparse.Namespace) -> Any:
             target_toc=args.target_toc,
             target_toc_collapsible=args.target_toc_collapsible,
             target_toc_title=args.target_toc_title,
+            target_combined_file=args.target_combined_file,
             overwrite=args.overwrite,
         )
         return {

@@ -63,6 +63,7 @@ def dump_config_toml(config: ProjectConfig) -> str:
         f"target_toc = {'true' if config.export.target_toc else 'false'}",
         f"target_toc_collapsible = {'true' if config.export.target_toc_collapsible else 'false'}",
         f"target_toc_title = {_toml_str(config.export.target_toc_title)}",
+        f"target_combined_file = {_toml_str(config.export.target_combined_file)}",
         "",
         "[analysis]",
         f"fields = {_toml_list(config.analysis_fields)}",
@@ -136,6 +137,7 @@ def load_config(project_root: Path | str) -> ProjectConfig:
         target_toc=bool(exp_raw.get("target_toc", False)),
         target_toc_collapsible=bool(exp_raw.get("target_toc_collapsible", False)),
         target_toc_title=str(exp_raw.get("target_toc_title", "Contents")),
+        target_combined_file=str(exp_raw.get("target_combined_file", "")),
     )
 
     roles_raw = raw.get("roles", {})
